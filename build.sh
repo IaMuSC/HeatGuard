@@ -1,12 +1,48 @@
 #!/bin/bash
-# 建置 HeatGuard.app（ad-hoc 簽章，不需要開發者帳號）
 set -euo pipefail
 cd "$(dirname "$0")"
-APP=build/HeatGuard.app
-rm -rf build && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -swift-version 5 -o "$APP/Contents/MacOS/HeatGuard" Sources/main.swift -framework Cocoa -framework ServiceManagement
+
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+BUILD_ROOT="${BUILD_ROOT:-build/v${VERSION}-$(date +%Y%m%d-%H%M%S)-$$}"
+APP="$BUILD_ROOT/HeatGuard.app"
+
+if [[ -e "$BUILD_ROOT" ]]; then
+  echo "Refusing to overwrite existing build output: $BUILD_ROOT" >&2
+  exit 2
+fi
+
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$BUILD_ROOT/arm64" "$BUILD_ROOT/x86_64"
+if [[ ! -f Resources/AppIcon.icns ]]; then
+  python3 scripts/make-icon.py
+fi
+
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+SOURCES=(Sources/*.swift)
+for ARCH in arm64 x86_64; do
+  swiftc -O -swift-version 5 -target "${ARCH}-apple-macos13.0" -sdk "$SDK" \
+    -o "$BUILD_ROOT/${ARCH}/HeatGuard" "${SOURCES[@]}" \
+    -framework Cocoa -framework ServiceManagement -framework IOKit
+done
+
+lipo -create "$BUILD_ROOT/arm64/HeatGuard" "$BUILD_ROOT/x86_64/HeatGuard" \
+  -output "$APP/Contents/MacOS/HeatGuard"
 cp Info.plist "$APP/Contents/Info.plist"
-MACMON="${MACMON:-/opt/homebrew/bin/macmon}"
-cp "$MACMON" "$APP/Contents/Resources/macmon"
-codesign --force --deep -s - "$APP"
-echo "built: $APP"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+
+MACMON_PATH="${MACMON:-}"
+if [[ -z "$MACMON_PATH" ]]; then
+  for CANDIDATE in /opt/homebrew/bin/macmon /usr/local/bin/macmon; do
+    if [[ -x "$CANDIDATE" ]]; then MACMON_PATH="$CANDIDATE"; break; fi
+  done
+fi
+if [[ -n "$MACMON_PATH" && -x "$MACMON_PATH" ]] && lipo -verify_arch arm64 "$MACMON_PATH" >/dev/null 2>&1; then
+  cp "$MACMON_PATH" "$APP/Contents/Resources/macmon"
+  chmod 0755 "$APP/Contents/Resources/macmon"
+  echo "bundled optional Apple Silicon macmon: $MACMON_PATH"
+else
+  echo "macmon not bundled; temperature will be unavailable"
+fi
+
+codesign --force --deep --strict --sign - "$APP"
+echo "built universal app: $APP"

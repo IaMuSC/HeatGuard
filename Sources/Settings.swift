@@ -1,0 +1,133 @@
+import Foundation
+
+public enum AutoOffOption: Int, CaseIterable {
+    case off = 0
+    case fifteen = 15
+    case thirty = 30
+    case oneHour = 60
+    case twoHours = 120
+    case fourHours = 240
+    case eightHours = 480
+
+    public var title: String {
+        switch self {
+        case .off: return L("timer.off")
+        case .fifteen: return L("timer.15")
+        case .thirty: return L("timer.30")
+        case .oneHour: return L("timer.60")
+        case .twoHours: return L("timer.120")
+        case .fourHours: return L("timer.240")
+        case .eightHours: return L("timer.480")
+        }
+    }
+}
+
+public struct AppSettings: Equatable {
+    public var yellowCPU: Int = 75
+    public var redCPU: Int = 85
+    public var yellowTemperature: Int = 65
+    public var redTemperature: Int = 80
+    public var consecutiveSamples: Int = 3
+    public var batteryCutoffEnabled: Bool = true
+    public var batteryCutoffPercent: Int = 20
+    public var turnOffWhenUnplugged: Bool = false
+    public var autoOffMinutes: Int = 120
+    public var sampleIntervalSeconds: Int = 30
+
+    public init() {}
+
+    public var batteryCutoff: Int {
+        get { batteryCutoffPercent }
+        set { batteryCutoffPercent = newValue }
+    }
+
+    public var turnOffOnUnplug: Bool {
+        get { turnOffWhenUnplugged }
+        set { turnOffWhenUnplugged = newValue }
+    }
+
+    public var isValid: Bool {
+        (1...100).contains(yellowCPU)
+            && (1...100).contains(redCPU)
+            && (30...110).contains(yellowTemperature)
+            && (30...110).contains(redTemperature)
+            && (1...10).contains(consecutiveSamples)
+            && (1...100).contains(batteryCutoffPercent)
+            && yellowCPU < redCPU
+            && yellowTemperature < redTemperature
+            && AutoOffOption(rawValue: autoOffMinutes) != nil
+            && (5...600).contains(sampleIntervalSeconds)
+    }
+
+    public var validationError: String? { isValid ? nil : L("settings.invalid") }
+
+    public static func load() -> AppSettings { Settings.current }
+
+    public func save() { Settings.save(self) }
+}
+
+public enum Settings {
+    // These five names are retained from 0.1.0 so existing preferences remain.
+    public static let yellowCPUKey = "yellowBusy"
+    public static let redCPUKey = "redBusy"
+    public static let yellowTemperatureKey = "yellowTemp"
+    public static let redTemperatureKey = "redTemp"
+    public static let samplesKey = "samples"
+
+    public static let batteryCutoffEnabledKey = "batteryCutoffEnabled"
+    public static let batteryCutoffKey = "batteryCutoff"
+    public static let turnOffOnUnplugKey = "turnOffOnUnplug"
+    public static let autoOffMinutesKey = "autoOffMinutes"
+    public static let sampleIntervalSecondsKey = "sampleIntervalSeconds"
+
+    public static func registerDefaults() {
+        let defaults: [String: Any] = [
+            yellowCPUKey: 75,
+            redCPUKey: 85,
+            yellowTemperatureKey: 65,
+            redTemperatureKey: 80,
+            samplesKey: 3,
+            batteryCutoffEnabledKey: true,
+            batteryCutoffKey: 20,
+            turnOffOnUnplugKey: false,
+            autoOffMinutesKey: 120,
+            sampleIntervalSecondsKey: 30
+        ]
+        UserDefaults.standard.register(defaults: defaults)
+    }
+
+    public static var current: AppSettings {
+        let defaults = UserDefaults.standard
+        let values = AppSettings()
+        var settings = values
+        settings.yellowCPU = defaults.integer(forKey: yellowCPUKey)
+        settings.redCPU = defaults.integer(forKey: redCPUKey)
+        settings.yellowTemperature = defaults.integer(forKey: yellowTemperatureKey)
+        settings.redTemperature = defaults.integer(forKey: redTemperatureKey)
+        settings.consecutiveSamples = defaults.integer(forKey: samplesKey)
+        settings.batteryCutoffEnabled = defaults.bool(forKey: batteryCutoffEnabledKey)
+        settings.batteryCutoffPercent = defaults.integer(forKey: batteryCutoffKey)
+        settings.turnOffWhenUnplugged = defaults.bool(forKey: turnOffOnUnplugKey)
+        settings.autoOffMinutes = defaults.integer(forKey: autoOffMinutesKey)
+        settings.sampleIntervalSeconds = defaults.integer(forKey: sampleIntervalSecondsKey)
+        return settings.isValid ? settings : AppSettings()
+    }
+
+    public static func save(_ settings: AppSettings) {
+        let defaults = UserDefaults.standard
+        defaults.set(settings.yellowCPU, forKey: yellowCPUKey)
+        defaults.set(settings.redCPU, forKey: redCPUKey)
+        defaults.set(settings.yellowTemperature, forKey: yellowTemperatureKey)
+        defaults.set(settings.redTemperature, forKey: redTemperatureKey)
+        defaults.set(settings.consecutiveSamples, forKey: samplesKey)
+        defaults.set(settings.batteryCutoffEnabled, forKey: batteryCutoffEnabledKey)
+        defaults.set(settings.batteryCutoffPercent, forKey: batteryCutoffKey)
+        defaults.set(settings.turnOffWhenUnplugged, forKey: turnOffOnUnplugKey)
+        defaults.set(settings.autoOffMinutes, forKey: autoOffMinutesKey)
+        defaults.set(settings.sampleIntervalSeconds, forKey: sampleIntervalSecondsKey)
+    }
+
+    public static func reset() {
+        save(AppSettings())
+    }
+}

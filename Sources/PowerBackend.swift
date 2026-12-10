@@ -1,0 +1,140 @@
+import Foundation
+import IOKit
+
+public protocol PowerBackend: AnyObject {
+    func readPowerState(completion: @escaping (PowerReading?) -> Void)
+    func setSleepDisabled(_ enabled: Bool,
+                          allowPrompt: Bool,
+                          completion: @escaping (SetResult) -> Void)
+}
+
+public final class RealPowerBackend: PowerBackend {
+    public init() {}
+
+    public func readPowerState(completion: @escaping (PowerReading?) -> Void) {
+        // pmset -g is read-only and runs on ProcessRunner's worker queue.
+        ProcessRunner.run("/usr/bin/pmset", ["-g"], timeout: 5) { result in
+            guard let result, result.status == 0,
+                  let sleepDisabled = Self.parseSleepDisabled(result.stdout) else {
+                completion(nil)
+                return
+            }
+            let source = Self.powerSource()
+            let reading = PowerReading(sleepDisabled: sleepDisabled,
+                                       batteryPercent: source.batteryPercent,
+                                       onAC: source.onAC,
+                                       thermal: ThermalSeverity(ProcessInfo.processInfo.thermalState))
+            completion(reading)
+        }
+    }
+
+    public static func parseSleepDisabled(_ text: String) -> Bool? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("SleepDisabled") {
+                return trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).last == "1"
+            }
+        }
+        return nil
+    }
+
+    private static func powerSource() -> (batteryPercent: Double?, onAC: Bool) {
+        let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
+        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as? [CFTypeRef] ?? []
+        var sawBattery = false
+        for source in sources {
+            guard let description = IOPSGetPowerSourceDescription(info, source).takeRetainedValue() as? [String: Any],
+                  let type = description["Type"] as? String,
+                  type.contains("Battery") else {
+                continue
+            }
+            sawBattery = true
+            let state = description[kIOPSPowerSourceStateKey as String] as? String ?? ""
+            let onAC = state == (kIOPSACPowerValue as String)
+            guard let current = description[kIOPSCurrentCapacityKey as String] as? NSNumber,
+                  let maximum = description[kIOPSMaxCapacityKey as String] as? NSNumber,
+                  maximum.doubleValue > 0 else {
+                return (nil, onAC)
+            }
+            return (max(0, min(100, current.doubleValue / maximum.doubleValue * 100)), onAC)
+        }
+        // Macs with no battery are AC powered. If IOKit exposes no battery,
+        // battery-based cutoffs are intentionally not applicable.
+        return (nil, true)
+    }
+
+    public func setSleepDisabled(_ enabled: Bool,
+                                 allowPrompt: Bool,
+                                 completion: @escaping (SetResult) -> Void) {
+        if !enabled {
+            ProcessRunner.run("/usr/bin/sudo",
+                              ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"],
+                              timeout: 5) { result in
+                if result?.status == 0 {
+                    completion(.succeeded)
+                } else if !allowPrompt {
+                    completion(.failed(L("error.passwordRuleMissing")))
+                } else {
+                    self.adminPrompt(enabled: false, completion: completion)
+                }
+            }
+            return
+        }
+        if allowPrompt {
+            adminPrompt(enabled: true, completion: completion)
+        } else {
+            completion(.failed(L("error.passwordRuleMissing")))
+        }
+    }
+
+    private func adminPrompt(enabled: Bool, completion: @escaping (SetResult) -> Void) {
+        let command = "/usr/bin/pmset -a disablesleep \(enabled ? "1" : "0")"
+        let script = "do shell script \(ScriptEscaping.quote(command)) with administrator privileges"
+        ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
+            guard let result else {
+                completion(.failed(L("error.readState")))
+                return
+            }
+            if result.status == 0 {
+                completion(.succeeded)
+            } else if result.stderr.contains("-128") {
+                completion(.cancelled)
+            } else {
+                let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                completion(.failed(message.isEmpty ? L("error.readState") : message))
+            }
+        }
+    }
+}
+
+/// An in-memory implementation used by self-tests. It never spawns a process.
+public final class FakePowerBackend: PowerBackend {
+    private let lock = NSLock()
+    public var reading: PowerReading
+    public var setResult: SetResult = .succeeded
+    public var setCalls: [(enabled: Bool, allowPrompt: Bool)] = []
+
+    public init(reading: PowerReading = PowerReading()) {
+        self.reading = reading
+    }
+
+    public func readPowerState(completion: @escaping (PowerReading?) -> Void) {
+        lock.lock()
+        let value = reading
+        lock.unlock()
+        completion(value)
+    }
+
+    public func setSleepDisabled(_ enabled: Bool,
+                                 allowPrompt: Bool,
+                                 completion: @escaping (SetResult) -> Void) {
+        lock.lock()
+        setCalls.append((enabled: enabled, allowPrompt: allowPrompt))
+        let result = setResult
+        if result == .succeeded {
+            reading.sleepDisabled = enabled
+        }
+        lock.unlock()
+        completion(result)
+    }
+}
