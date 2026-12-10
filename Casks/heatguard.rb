@@ -11,7 +11,7 @@
 # Replace OWNER in the URL and homepage with the GitHub account that hosts the
 # HeatGuard release assets before publishing the tap.
 cask "heatguard" do
-  version "1.1.0"
+  version "1.1.2"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SH"
 
   url "https://github.com/OWNER/HeatGuard/releases/download/v#{version}/HeatGuard-#{version}.zip"

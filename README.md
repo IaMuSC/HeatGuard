@@ -38,7 +38,7 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 | VS Code（預設不勾選） | `com.microsoft.VSCode` | 同上 |
 | 自訂 | 逗號分隔；`app:名稱` 指 GUI App，其餘為命令列程序名稱 | 依上述方式 |
 
-- 自動開啟仍使用一般的管理員授權對話框（可用 Touch ID 完成，見常見問題）。同一次程式執行中只詢問一次，取消後要等程式重新開始才會再問。
+- 自動開啟是無人操作情境，**不會要求 Touch ID**（指紋需要人在機器前）。它會先嘗試免密碼規則，沒有規則時才使用一般的管理員授權對話框。同一次程式執行中只詢問一次，取消後要等程式重新開始才會再問。
 - 嚴重熱狀態，或拔除電源／低電量截止會立即觸發時，不會自動開啟，並會通知原因。
 - 自動關閉不會跳出密碼視窗（與安全截止相同），需要已安裝的免密碼規則；沒有規則時會顯示警告並於之後的取樣重試。
 - 命令列工具以程序名稱比對。若某工具的執行檔名稱與上表不同（例如以版本號當名稱），請在自訂欄位加入實際名稱。各工具的實際程序名稱尚未在本機逐一實測。
@@ -50,7 +50,7 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 1. 從下載的 DMG 開啟 `HeatGuard.app`，將 app 拖到 `Applications`；ZIP 則解壓縮後將 app 拖到 `Applications`。
 2. 第一次開啟若顯示「無法確認開發者」，在 Finder 對 app 按右鍵並選「打開」，再確認一次。若 macOS 仍封鎖，前往「系統設定」→「隱私權與安全性」→「仍要打開」。
 3. 也可在確認來源可信後，於終端機移除隔離標記：`xattr -dr com.apple.quarantine /Applications/HeatGuard.app`。
-4. 在選單列按「開啟合蓋不睡」並完成管理員授權。安裝免密碼自動關閉規則是選用步驟，只有使用者點選並確認後才會執行。
+4. 在選單列按「開啟合蓋不睡」並完成 Touch ID 或管理員授權。安裝免密碼規則是選用步驟，只有使用者點選並確認後才會執行；若你裝的是 1.1.1 的舊規則（只允許關閉），請在選單選「升級免密碼權限（加入開啟）…」，之後開啟就只需要 Touch ID。
 
 目前預設是 ad-hoc 簽章，未公證；Gatekeeper 提示是預期行為。正式 Developer ID 簽章與 Apple 公證需由發行者自行設定。
 
@@ -61,6 +61,48 @@ brew install --cask IaMuSC/tap/heatguard
 ```
 
 此指令需要先建立 tap 倉庫 `IaMuSC/homebrew-tap`，並放入 `Casks/heatguard.rb`（本專案的 `Casks/heatguard.rb` 是範本；`release.sh` 會另外產生已填入 SHA-256 的 `dist/heatguard.rb`）。官方 homebrew-cask 不接受未公證、ad-hoc 簽章的 app，所以這個安裝方式只適用於自架 tap。tap 建立前請使用 ZIP 或 DMG。
+
+## 免密碼規則與 Touch ID
+
+`pmset` 需要 root。為了讓「關閉」不需要密碼，以及讓「開啟」只需要指紋，HeatGuard 可以安裝一條 sudoers 規則。**這個步驟是可選的，只有你在設定或選單裡點選並確認後才會安裝。**
+
+### 規則內容
+
+檔案位置 `/etc/sudoers.d/heat-guard-off`，內容只有一行（名稱請換成你的登入帳號）：
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0
+```
+
+- 只允許這兩個**完整命令**（開啟與關閉），沒有任何萬用字元。
+- 參考檔案格式、檔名與權限：安裝時以 `root:wheel`、`0440` 寫入，並用 `visudo -c` 驗證語法後才啟用；驗證失敗不會覆蓋原檔。
+- 取得的權限僅限「開啟／關閉合蓋不睡」，不含其他 root 能力，也不能執行其他 pmset 參數。
+
+### 三種狀態
+
+app 每次啟動都會以 `sudo -n -l` 檢查這兩條命令（只檢查、不執行）：
+
+| 狀態 | 意義 | app 行為 |
+| --- | --- | --- |
+| 未安裝 | 兩條都不允許 | 開啟用 Touch ID 後退回管理員對話框；關閉也退回管理員對話框 |
+| 只允許關閉（1.1.1 舊規則） | 只有 `disablesleep 0` 被允許 | 選單出現「升級免密碼權限（加入開啟）…」，設定頁也會提示可升級 |
+| 開啟＋關閉 | 兩條都允許 | 關閉免密碼；開啟只需 Touch ID（或裝置密碼） |
+
+### 如何安裝與升級
+
+1. 選單列 →「安裝免密碼權限…」（或已經是舊規則時的「升級免密碼權限（加入開啟）…」，設定頁也有一樣按鈕）。
+2. 對話框會顯示即將寫入的規則全文與路徑，確認後 macOS 會要求**一次**管理員授權——這個授權由你本人在眼前點選。
+3. 升級同樣只蓋寫同一個檔案 `/etc/sudoers.d/heat-guard-off`，不需要先手動刪除。
+
+### 安全性與解除安裝
+
+- 規則不會在安裝 app、啟動 app 或首次開啟時自動寫入。
+- 解除安裝請自行在終端機執行：`sudo rm /etc/sudoers.d/heat-guard-off`（app 不會自動移除系統規則）。
+- 若 `sudo -n` 被拒絕或規則消失，所有操作都會退回原本的管理員密碼對話框，功能不會壞掉。
+
+### 自動開啟不使用 Touch ID
+
+指定的程式或 AI 工具啟動時，電腦可能是無人看管的，指紋不可能由機器給出，所以自動開啟**永遠不會要求 Touch ID**：它先試免密碼規則，規則不存在或 `sudo -n` 失敗時，退回一般管理員對話框（整個 app 生命週期內只問一次，取消後要等程式重新開始才會再問）。
 
 ## 從原始碼建置
 
@@ -96,13 +138,13 @@ HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，�
 
 **為什麼要管理員密碼？** `pmset` 修改系統層級的睡眠行為需要管理員權限。HeatGuard 不會在安裝或啟動時自動停用睡眠。
 
-**安全截止為什麼可能無法恢復睡眠？** 自動關閉先使用 `sudo -n`，不會在無人操作時跳出密碼視窗。可選擇從選單安裝僅允許 `pmset -a disablesleep 0` 的免密碼規則；若未安裝或規則失效，app 會大聲警告並每 30 秒重試。
+**安全截止為什麼可能無法恢復睡眠？** 自動關閉先使用 `sudo -n`，不會在無人操作時跳出密碼視窗。可選擇從選單安裝免密碼規則（見「免密碼規則與 Touch ID」）；若未安裝或規則失效，app 會大聲警告並每 30 秒重試。
 
 **為什麼溫度顯示無法取得？** 溫度需要 Apple Silicon 與可執行的 `macmon`；CPU、電池與熱狀態仍會使用原生資料來源。
 
-**如何移除？** 先在選單關閉合蓋不睡，並取消登入時自動啟動，再將 `HeatGuard.app` 移到垃圾桶。若曾自行安裝選用的 sudoers 規則，請以管理員方式移除 `/etc/sudoers.d/heat-guard-off`；移除 app 不會自動刪除該系統規則。
+**如何移除？** 先在選單關閉合蓋不睡，並取消登入時自動啟動，再將 `HeatGuard.app` 移到垃圾桶。若曾自行安裝選用的 sudoers 規則，請自行在終端機執行 `sudo rm /etc/sudoers.d/heat-guard-off`；移除 app 不會自動刪除該系統規則。
 
-**能用 Touch ID 授權嗎？** 開啟與手動關閉時的管理員授權由 macOS 授權對話框處理（app 以 `osascript … with administrator privileges` 呼叫）。在具備 Touch ID 的 Mac 上，該對話框通常會提供 Touch ID 選項。這一點尚未在開發機上實際驗證，因為無法在不跳出對話框的情況下測試；請以實際使用為準。HeatGuard 不安裝特權 helper，也不會修改 `/etc`。若想讓終端機的 `sudo` 也使用 Touch ID，可在 macOS 14 以上由使用者自行於 `/etc/pam.d/sudo_local` 加入 `auth       sufficient     pam_tid.so`；這會修改系統設定、需要管理員權限，刪除該行即可還原。
+**能用 Touch ID 授權嗎？** 可以，但要先安裝免密碼規則（見「免密碼規則與 Touch ID」）。1.1.2 起，手動開啟的流程改為「LocalAuthentication 指紋／裝置密碼檢查 → `sudo -n /usr/bin/pmset -a disablesleep 1`」，所以指紋就能開啟，不再需要打管理員密碼。手動關閉不會詢問。沒有規則或 `sudo -n` 被拒絕時，仍會退回原本的 macOS 管理員對話框（`osascript … with administrator privileges`）；該對話框沒有指紋按鈕，這是 macOS 的限制。若想讓終端機的 `sudo` 也使用 Touch ID，可在 macOS 14 以上由使用者自行於 `/etc/pam.d/sudo_local` 加入 `auth       sufficient     pam_tid.so`；這會修改系統設定、需要管理員權限，刪除該行即可還原。
 
 ## 參考資料
 
@@ -177,6 +219,48 @@ brew install --cask IaMuSC/tap/heatguard
 ```
 
 This requires the tap repository `IaMuSC/homebrew-tap` with `Casks/heatguard.rb` in it. The `Casks/heatguard.rb` in this project is the template; `release.sh` also writes `dist/heatguard.rb` with the SHA-256 filled in. The official homebrew-cask does not accept unnotarized, ad-hoc signed apps, so this route is for your own tap only. Until the tap exists, use the ZIP or DMG.
+
+## Passwordless rule and Touch ID
+
+`pmset` needs root. So that turning **off** needs no password and turning **on** needs only a fingerprint, HeatGuard can install one sudoers rule. **This step is optional: it is only installed after you click and confirm it in Settings or the menu.**
+
+### What the rule contains
+
+Path `/etc/sudoers.d/heat-guard-off`, one line (use your own login name):
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0
+```
+
+- Only these two **exact commands** (turn-on and turn-off). No wildcards.
+- Written as `root:wheel`, `0440`, and validated with `visudo -c` before it takes effect; a failed validation never overwrites an existing file.
+- It grants nothing but turning lid-close sleep prevention on and off — no other root capability, no other pmset arguments.
+
+### Three states
+
+At launch the app checks both commands with `sudo -n -l` (checks only, never runs them):
+
+| State | Meaning | App behavior |
+| --- | --- | --- |
+| Not installed | neither allowed | turn-on uses Touch ID then falls back to the administrator prompt; turn-off falls back too |
+| Off-only (the 1.1.1 rule) | only `disablesleep 0` allowed | the menu shows “Upgrade passwordless rule (add turn-on)…”, Settings offers the same upgrade |
+| On + off | both allowed | turn-off is passwordless; turn-on only needs Touch ID (or the device passcode) |
+
+### Install and upgrade
+
+1. Menu bar → **Install passwordless rule…** (or **Upgrade passwordless rule (add turn-on)…** when only turn-off is allowed). Settings has the same action.
+2. The dialog shows the exact rule text and path it is about to write. Confirming it asks for **one** administrator authorization, which you give yourself on screen.
+3. Upgrading writes the same file `/etc/sudoers.d/heat-guard-off`; there is nothing to delete by hand first.
+
+### Security and uninstall
+
+- The rule is never written on install, on launch, or on the first enable.
+- To remove it, run `sudo rm /etc/sudoers.d/heat-guard-off` yourself; the app does not delete system rules.
+- If `sudo -n` is refused or the rule disappears, every action falls back to the administrator-password dialog. Nothing breaks.
+
+### Automatic turn-on never uses Touch ID
+
+When a watched app or AI tool starts the Mac may be unattended, and a fingerprint cannot be supplied by a machine. Automatic turn-on therefore **never requires Touch ID**: it tries the passwordless rule first and falls back to the ordinary administrator prompt (once per app run; after a cancel it waits until the watched item starts again).
 
 ## Build from source
 

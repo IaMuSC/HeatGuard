@@ -241,7 +241,11 @@ public enum SelfTest {
             let custom = LocalizationTable.rawValue("settings.auto.custom", language: language)
             check(custom.contains("app:Xcode"), "custom help must name app:Xcode in \(language)")
             check(custom.contains("python"), "custom help must name a plain process in \(language)")
-            check(custom.contains(","), "custom help must mention comma separation in \(language)")
+            // Chinese says 「逗號分隔」 rather than printing an ASCII comma, so the
+            // separator must be recognisable in either writing system.
+            let mentionsComma = custom.contains(",") || custom.contains("，")
+                || custom.contains("逗號") || custom.lowercased().contains("comma")
+            check(mentionsComma, "custom help must mention comma separation in \(language)")
             let label = LocalizationTable.rawValue("settings.auto.customLabel", language: language)
             check(label != "自訂項目" && label != "Custom items",
                   "settings.auto.customLabel is still the unclear old label in \(language)")
@@ -274,7 +278,9 @@ public enum SelfTest {
         let temporaryStoreDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
         let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
-        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
+        // FakePowerBackend answers every read immediately. ScriptedPowerBackend
+        // deliberately holds reads open, so bootstrap with it never completes.
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
         let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
                                          temperatureSampler: fixedTemperature(40))
         let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
@@ -300,8 +306,12 @@ public enum SelfTest {
         let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
         let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
                                          temperatureSampler: fixedTemperature(40))
+        // Bootstrap must answer first: with held reads it would never complete.
+        backend.holdsReads = false
         _ = waitFor { completion in controller.bootstrap(completion: completion) }
-        // A sample that is read at the top but delivers while the enable runs.
+        // A sample that is read at the top but delivered while the enable runs.
+        // Only now are reads held open, so exactly one is in flight.
+        backend.holdsReads = true
         controller.sampleNow()
         let enable = waitFor { completion in controller.enableSleep(requireBiometrics: false, completion: completion) }
         check(enable == .succeeded, "scripted enable should succeed while a sample is open")
@@ -312,6 +322,7 @@ public enum SelfTest {
         check(StatusIcon.appearance(for: controller.status()).symbolName == StatusIcon.enabledSymbol,
               "the status icon must stay on the filled cup after the stale sample lands")
         // A later read is authoritative again: an external `pmset` wins.
+        backend.holdsReads = false
         backend.reading.sleepDisabled = false
         waitFor { completion in controller.sampleNow { _ in completion(()) } }
         check(controller.status().reading.sleepDisabled == false,
@@ -344,23 +355,36 @@ public enum SelfTest {
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
     }
 
-    /// A backend that holds power reads open so a read still in flight when a
+    /// A backend that can hold power reads open so a read still in flight when a
     /// local change completes can be delivered afterwards, exactly as it happens
     /// when `pmset -g` is slow.
+    ///
+    /// Holding is off by default: bootstrap and other reads that are expected
+    /// to answer still complete immediately. A test that wants an in-flight
+    /// read turns it on around the single read it cares about.
     private final class ScriptedPowerBackend: PowerBackend {
         private let lock = NSLock()
         private var reads: [(PowerReading?, (PowerReading?) -> Void)] = []
         public var reading: PowerReading
         public var setCalls: [(enabled: Bool, allowPrompt: Bool)] = []
         public var biometricRequests: [(enabled: Bool, required: Bool)] = []
+        /// When true, `readPowerState` keeps the read open until
+        /// `releasePendingReads()` is called.
+        public var holdsReads = false
 
         init(reading: PowerReading) { self.reading = reading }
 
         public func readPowerState(completion: @escaping (PowerReading?) -> Void) {
             lock.lock()
             // Snapshot at call time, before any pending local change.
-            reads.append((reading, completion))
+            let snapshot = reading
+            if holdsReads {
+                reads.append((snapshot, completion))
+                lock.unlock()
+                return
+            }
             lock.unlock()
+            completion(snapshot)
         }
 
         public func setSleepDisabled(_ enabled: Bool,
@@ -850,14 +874,22 @@ public enum SelfTest {
         #endif
     }
 
-    private static func waitFor<T>(_ block: (@escaping (T) -> Void) -> Void) -> T {
+    /// Waits for an async callback, but never forever. A test whose callback
+    /// never arrives used to block the whole suite with no output; it now fails
+    /// loudly with a non-zero exit instead of hanging.
+    private static func waitFor<T>(_ seconds: TimeInterval = 15,
+                                   _ block: (@escaping (T) -> Void) -> Void) -> T {
         let semaphore = DispatchSemaphore(value: 0)
         var result: T!
         block { value in
             result = value
             semaphore.signal()
         }
-        semaphore.wait()
+        guard semaphore.wait(timeout: .now() + seconds) == .success else {
+            print("SELFTEST FAIL: a test callback never arrived within \(Int(seconds))s "
+                  + "(the test would have hung forever)")
+            exit(2)
+        }
         return result
     }
 }

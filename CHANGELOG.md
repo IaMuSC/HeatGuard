@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [1.1.2] - 2026-12-11
+
+### Added
+
+- Touch ID before a manual turn-on. Manual enable now runs a LocalAuthentication check (`LAContext`, `.deviceOwnerAuthentication`, so the device password is the fallback) and then the passwordless `sudo -n /usr/bin/pmset -a disablesleep 1`, so a fingerprint turns sleep prevention on without typing an administrator password. A new Settings switch "Require Touch ID to turn on" is on by default, with a help line that states automatic turn-on is unattended and therefore never asks for Touch ID. Cancellation and unavailable biometrics are handled, and the administrator dialog remains the fallback when the rule is missing or `sudo -n` is refused. The LocalAuthentication framework is linked in `build.sh` and in the test build.
+- Passwordless rule states and an in-app upgrade. The optional sudoers rule now covers both exact commands, `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`, with no wildcard. On each launch the app checks both commands with `sudo -n -l` (checks only, never runs them) and reports one of three states: not installed, turn-off only (the 1.1.0/1.1.1 rule), or turn-on + turn-off. When only the turn-off half is allowed, the menu and Settings offer "升級免密碼權限（加入開啟）…" / "Upgrade passwordless rule (add turn-on)…", which rewrites the same `/etc/sudoers.d/heat-guard-off` file. Installing still requires one administrator prompt that Mu clicks himself.
+
+### Fixed
+
+- The app icon was blank in Finder. `Resources/AppIcon.icns` was built from a partial set that contained only `icp4`–`ic10` PNG chunks, so modern macOS had no `ic11`–`ic14` (and no legacy `is32`/`s8mk`) to read. `scripts/make-icon.py` now writes a complete `.iconset` (16 through 512 plus their `@2x`, ending with a 1024 master) and `iconutil` assembles the icns from it, so the file carries the full `ic04`–`ic14` range. `CFBundleIconFile` is `AppIcon.icns`. Verified by rendering freshly copied and zip-extracted bundles with `NSWorkspace.icon(forFile:)`, which avoids any icon cache.
+- The menu-bar cup stayed empty after turning sleep prevention on. The status item is now refreshed from the state on every change — after an enable or disable completes and after each sample re-reads `SleepDisabled` — regardless of whether the menu is open, so an external `pmset` is picked up too. A read that was already in flight when a local change completed could carry the pre-change `SleepDisabled` and flip the cup back; the controller now drops only that stale value from such a read while keeping its other fields. `StatusIcon.appearance` derives the symbol from the state alone, and both the mapping and the stale-read case are covered by self-tests.
+
+### Changed
+
+- Settings labels rewritten in plain words for both languages, each with a help line: 「連續幾次過熱才自動關閉」 / "Overheat checks before turning off" says one check is one sample every N seconds (the real configured interval), so 3 means about 3 × N seconds of overheating before it turns off; 「其他要監看的程式」 / "Other apps to watch" takes `app:Name` for a GUI app and a plain name for a command-line process, comma-separated, with `app:Xcode` and `python` as examples.
+- README documents the rule contents, the three rule states, the upgrade path, the uninstall command (`sudo rm /etc/sudoers.d/heat-guard-off`, run by the user), and the security note that the rule is never written without an explicit, in-person administrator prompt.
+- Homebrew cask template in `Casks/heatguard.rb` tracks the current version.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed
