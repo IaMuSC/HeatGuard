@@ -5,8 +5,11 @@ cd "$(dirname "$0")"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
 BUILD_ROOT="${BUILD_ROOT:-}"
 if [[ -z "$BUILD_ROOT" ]]; then
-  for CANDIDATE in build/v${VERSION}-*/HeatGuard.app; do
-    if [[ -d "$CANDIDATE" ]]; then BUILD_ROOT="${CANDIDATE%/HeatGuard.app}"; fi
+  for CANDIDATE in build/v${VERSION}-[0-9]*/HeatGuard.app; do
+    if [[ -d "$CANDIDATE" && -x "$CANDIDATE/Contents/MacOS/HeatGuard" \
+          && -f "$CANDIDATE/Contents/Info.plist" ]]; then
+      BUILD_ROOT="${CANDIDATE%/HeatGuard.app}"
+    fi
   done
 fi
 if [[ -z "$BUILD_ROOT" ]]; then BUILD_ROOT="build/v${VERSION}-release-$(date +%Y%m%d-%H%M%S)-$$"; fi
@@ -15,6 +18,15 @@ ZIP_PATH="dist/HeatGuard-${VERSION}.zip"
 DMG_PATH="dist/HeatGuard-${VERSION}.dmg"
 
 if [[ ! -d "$APP" ]]; then BUILD_ROOT="$BUILD_ROOT" ./build.sh; fi
+if [[ ! -x "$APP/Contents/MacOS/HeatGuard" || ! -f "$APP/Contents/Info.plist" ]]; then
+  echo "Refusing to package an incomplete app bundle: $APP" >&2
+  exit 2
+fi
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+if [[ "$APP_VERSION" != "$VERSION" ]]; then
+  echo "Refusing to package app version $APP_VERSION as release version $VERSION" >&2
+  exit 2
+fi
 if [[ -n "${NOTARY_PROFILE:-}" && -z "${SIGN_IDENTITY:-}" ]]; then
   echo "NOTARY_PROFILE requires SIGN_IDENTITY" >&2
   exit 2
@@ -26,8 +38,10 @@ fi
 
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
-  codesign --verify --deep --strict "$APP"
 fi
+plutil -lint "$APP/Contents/Info.plist"
+lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/HeatGuard" >/dev/null
+codesign --verify --deep --strict "$APP"
 
 mkdir -p dist
 STAGE="$(mktemp -d "$PWD/build/release.XXXXXXXX")"
