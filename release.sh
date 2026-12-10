@@ -40,7 +40,8 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
 fi
 plutil -lint "$APP/Contents/Info.plist"
-lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/HeatGuard" >/dev/null
+lipo -verify_arch arm64 "$APP/Contents/MacOS/HeatGuard" >/dev/null
+lipo -verify_arch x86_64 "$APP/Contents/MacOS/HeatGuard" >/dev/null
 codesign --verify --deep --strict "$APP"
 
 mkdir -p dist
