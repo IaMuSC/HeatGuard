@@ -12,9 +12,11 @@ public enum SelfTest {
 
         testLocalization()
         testPowerStateParsing()
+        testSettingsValidation()
         testEscaping()
         testSudoersGeneration()
         testSafetyPolicy()
+        testOwnershipStartTimeValidation()
         testOwnershipAndRestore()
         testAllRestoreTriggers()
         testAutomaticOffDoesNotPrompt()
@@ -50,6 +52,9 @@ public enum SelfTest {
         check(percentage == "黃燈：CPU 忙碌度 (%)" || percentage == "Yellow: CPU usage (%)",
               "settings.cpuYellow did not render percent sign: \(percentage)")
         check(L("menu.quit").isEmpty == false, "menu.quit is empty")
+        check(!L("settings.invalid").contains("%"), "settings validation message contains an unresolved format placeholder")
+        check(!L("error.ruleValidation").contains("%"), "sudoers validation message contains an unresolved format placeholder")
+        check(!L("error.ruleInstall").contains("%"), "sudoers installation message contains an unresolved format placeholder")
     }
 
     private static func testPowerStateParsing() {
@@ -57,8 +62,50 @@ public enum SelfTest {
               "pmset enabled state parses as true")
         check(RealPowerBackend.parseSleepDisabled("SleepDisabled 0\n") == false,
               "pmset disabled state parses as false")
+        check(RealPowerBackend.parseSleepDisabled("SleepDisabledExtra 1\n") == nil,
+              "pmset parser must not accept a similarly prefixed field")
+        check(RealPowerBackend.parseSleepDisabled("SleepDisabled 1 extra\n") == nil,
+              "pmset parser must not accept a malformed value row")
         check(RealPowerBackend.parseSleepDisabled("No SleepDisabled value\n") == nil,
               "missing or malformed pmset state remains unavailable")
+    }
+
+    private static func testSettingsValidation() {
+        var settings = AppSettings()
+        check(settings.isValid, "default settings should be valid")
+
+        settings.yellowCPU = 1
+        settings.redCPU = 100
+        settings.yellowTemperature = 30
+        settings.redTemperature = 110
+        settings.consecutiveSamples = 1
+        settings.batteryCutoffPercent = 1
+        settings.sampleIntervalSeconds = 5
+        check(settings.isValid, "inclusive lower and upper setting bounds should be valid")
+
+        settings = AppSettings()
+        settings.yellowCPU = 0
+        check(!settings.isValid, "CPU threshold below range must be rejected")
+        settings = AppSettings()
+        settings.redTemperature = 111
+        check(!settings.isValid, "temperature threshold above range must be rejected")
+        settings = AppSettings()
+        settings.yellowCPU = settings.redCPU
+        check(settings.validationError == L("settings.invalidRelation"),
+              "equal yellow and red thresholds should return a localized relation error")
+        settings = AppSettings()
+        settings.batteryCutoffPercent = 0
+        check(settings.validationError == L("settings.invalidBattery"),
+              "battery cutoff below range should return a localized range error")
+        settings = AppSettings()
+        settings.consecutiveSamples = 11
+        check(!settings.isValid, "consecutive sample count above range must be rejected")
+        settings = AppSettings()
+        settings.autoOffMinutes = 90
+        check(!settings.isValid, "unsupported auto-off duration must be rejected")
+        settings = AppSettings()
+        settings.sampleIntervalSeconds = 601
+        check(!settings.isValid, "sample interval above range must be rejected")
     }
 
     private static func testEscaping() {
@@ -172,6 +219,38 @@ public enum SelfTest {
                                             counters: &counters)
         check(battery.shouldAutoOff && battery.reason == .battery, "battery at cutoff on battery power must cut off")
 
+        counters.reset()
+        let batteryAboveCutoff = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                          temperatureC: 40,
+                                                                          thermal: .nominal,
+                                                                          batteryPercent: 21,
+                                                                          onAC: false),
+                                                       settings: settings,
+                                                       counters: &counters)
+        check(!batteryAboveCutoff.shouldAutoOff, "battery above the cutoff must not auto-off")
+
+        counters.reset()
+        let batteryOnAC = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                   temperatureC: 40,
+                                                                   thermal: .nominal,
+                                                                   batteryPercent: 1,
+                                                                   onAC: true),
+                                                settings: settings,
+                                                counters: &counters)
+        check(!batteryOnAC.shouldAutoOff, "low battery percentage while on AC must not auto-off")
+
+        var batteryDisabledSettings = settings
+        batteryDisabledSettings.batteryCutoffEnabled = false
+        counters.reset()
+        let batteryCutoffDisabled = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                             temperatureC: 40,
+                                                                             thermal: .nominal,
+                                                                             batteryPercent: 1,
+                                                                             onAC: false),
+                                                          settings: batteryDisabledSettings,
+                                                          counters: &counters)
+        check(!batteryCutoffDisabled.shouldAutoOff, "disabled battery cutoff must not auto-off")
+
         var unplugSettings = AppSettings()
         unplugSettings.consecutiveSamples = 3
         unplugSettings.turnOffWhenUnplugged = true
@@ -200,7 +279,18 @@ public enum SelfTest {
         let remaining = SafetyPolicy.remainingSeconds(now: Date(timeIntervalSince1970: 10_000),
                                                      enabledAt: Date(timeIntervalSince1970: 3_940),
                                                      settings: timerSettings)
+        counters.reset()
+        let timerNotElapsed = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                       temperatureC: 40,
+                                                                       thermal: .nominal,
+                                                                       batteryPercent: 100,
+                                                                       onAC: true,
+                                                                       now: Date(timeIntervalSince1970: 9_199),
+                                                                       enabledAt: Date(timeIntervalSince1970: 2_000)),
+                                                    settings: timerSettings,
+                                                    counters: &counters)
         check(timer.shouldAutoOff && timer.reason == .timer, "expired auto-off timer must cut off")
+        check(!timerNotElapsed.shouldAutoOff, "auto-off timer must not trigger before its deadline")
         check(remaining == 1_140, "auto-off remaining time should be 1140 seconds, got \(remaining ?? -1)")
 
         counters.reset()
@@ -212,6 +302,20 @@ public enum SelfTest {
                                             settings: settings,
                                             counters: &counters)
         check(thermal.shouldAutoOff && thermal.reason == .thermal, "serious thermal state must cut off")
+    }
+
+    private static func testOwnershipStartTimeValidation() {
+        let store = OwnershipStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardStartTime-\(UUID().uuidString)/state.json"))
+        let record = store.currentRecord()
+        check(record.processStartTime > 0, "current process start time should be available")
+        check(store.isCurrentProcess(record), "current process should match its exact ownership marker")
+
+        let reusedPID = OwnershipRecord(pid: record.pid,
+                                        processStartTime: record.processStartTime + 0.5,
+                                        enabledAt: record.enabledAt)
+        check(!store.isCurrentProcess(reusedPID), "PID reuse within one second must not match current ownership")
+        check(store.isStale(reusedPID), "a different start time for a live PID must be stale")
     }
 
     private static func testOwnershipAndRestore() {

@@ -16,6 +16,8 @@ public struct OwnershipRecord: Codable, Equatable {
 /// Stores only HeatGuard's own ownership record. The presence of this file
 /// does not mean HeatGuard should disable a state owned by another process.
 public struct OwnershipStore {
+    private static let processStartTimeTolerance: TimeInterval = 0.001
+
     public let fileURL: URL
 
     public init(fileURL: URL? = nil) {
@@ -69,7 +71,7 @@ public struct OwnershipStore {
         }
         if let observed = Self.processStartTime(pid: record.pid),
            record.processStartTime > 0,
-           abs(observed - record.processStartTime) > 1 {
+           abs(observed - record.processStartTime) > Self.processStartTimeTolerance {
             return true
         }
         return false
@@ -96,6 +98,6 @@ public struct OwnershipStore {
 
     private static func sameStartTime(_ expected: TimeInterval, _ observed: TimeInterval?) -> Bool {
         guard let observed, expected > 0, observed > 0 else { return false }
-        return abs(expected - observed) <= 1
+        return abs(expected - observed) <= processStartTimeTolerance
     }
 }

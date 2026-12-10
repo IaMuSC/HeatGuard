@@ -183,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func installPasswordlessRule() {
         guard let rule = SudoersInstaller.rule(username: NSUserName()) else {
-            deliverWarning(L("error.ruleValidation", NSUserName()), showDialog: true)
+            deliverWarning(L("error.ruleValidation"), showDialog: true)
             return
         }
         let alert = NSAlert()
@@ -203,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 case .cancelled:
                     self.showAlert(L("error.cancelled"), style: .informational)
                 case .failed(let message):
-                    self.deliverWarning(L("error.ruleInstall", message), showDialog: true)
+                    self.deliverWarning(message, showDialog: true)
                 }
                 self.refreshRuleStatus()
                 self.refreshMenu()

@@ -31,8 +31,10 @@ public final class RealPowerBackend: PowerBackend {
     public static func parseSleepDisabled(_ text: String) -> Bool? {
         for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("SleepDisabled") {
-                guard let value = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).last,
+            let fields = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if fields.first == "SleepDisabled" {
+                guard fields.count == 2,
+                      let value = fields.last,
                       value == "0" || value == "1" else { return nil }
                 return value == "1"
             }

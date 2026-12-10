@@ -84,7 +84,7 @@ final class SettingsWindowController: NSObject {
               let redTemperature = integer("redTemperature"),
               let consecutiveSamples = integer("consecutiveSamples"),
               let batteryCutoffPercent = integer("batteryCutoffPercent") else {
-            showValidationError()
+            showValidationError(L("settings.invalid"))
             return
         }
         settings.yellowCPU = yellowCPU
@@ -96,15 +96,18 @@ final class SettingsWindowController: NSObject {
         settings.batteryCutoffEnabled = batteryEnabled.state == .on
         settings.turnOffWhenUnplugged = unpluggedEnabled.state == .on
         settings.autoOffMinutes = timerPopup.selectedTag()
-        guard settings.validationError == nil else { showValidationError(); return }
+        if let validationError = settings.validationError {
+            showValidationError(validationError)
+            return
+        }
         settings.save()
         onSave?(settings)
         window.orderOut(nil)
     }
 
-    private func showValidationError() {
+    private func showValidationError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = L("settings.invalid")
+        alert.messageText = message
         alert.alertStyle = .warning
         alert.addButton(withTitle: L("button.ok"))
         alert.runModal()

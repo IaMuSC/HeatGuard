@@ -49,7 +49,15 @@ public struct AppSettings: Equatable {
             && (5...600).contains(sampleIntervalSeconds)
     }
 
-    public var validationError: String? { isValid ? nil : L("settings.invalid") }
+    public var validationError: String? {
+        if !(1...100).contains(batteryCutoffPercent) {
+            return L("settings.invalidBattery")
+        }
+        if yellowCPU >= redCPU || yellowTemperature >= redTemperature {
+            return L("settings.invalidRelation")
+        }
+        return isValid ? nil : L("settings.invalid")
+    }
 
     public static func load() -> AppSettings { Settings.current }
 

@@ -90,7 +90,8 @@ public enum SudoersInstaller {
                     completion(.cancelled)
                 } else {
                     let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    completion(.failed(message.isEmpty ? L("error.ruleInstall") : message))
+                    let failure = message.isEmpty ? L("error.ruleInstall") : L("error.ruleInstall") + ": " + message
+                    completion(.failed(failure))
                 }
             }
         }
