@@ -46,7 +46,11 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 ./release.sh
 ```
 
-`build.sh` 建置 arm64 與 x86_64 的 macOS 13 universal binary，使用 ad-hoc 簽章，輸出到 `build/v1.0.0-<timestamp>/HeatGuard.app`；每次建置使用新目錄以保留既有產物。`macmon` 為選用項目；若本機找到 arm64 版本，才會放入 app。也可執行 `python3 scripts/make-icon.py` 重建 app icon。`release.sh` 會封裝最新的成功建置，產生 ZIP、DMG 與 SHA-256 清單；設定 `SIGN_IDENTITY` 可做 Developer ID 簽章，設定 `NOTARY_PROFILE` 可提交公證。兩者需有發行者自己的憑證與 notarytool 設定。
+`build.sh` 建置 arm64 與 x86_64 的 macOS 13 universal binary，使用 ad-hoc 簽章，輸出到 `build/v<version>-<timestamp>/HeatGuard.app`；每次建置使用新目錄以保留既有產物。`macmon` 為選用項目；若本機找到 arm64 版本，才會放入 app。也可執行 `python3 scripts/make-icon.py` 重建 app icon。`release.sh` 會封裝最新的成功建置，產生 ZIP、DMG 與 SHA-256 清單；設定 `SIGN_IDENTITY` 可做 Developer ID 簽章，設定 `NOTARY_PROFILE` 可提交公證。兩者需有發行者自己的憑證與 notarytool 設定。
+
+### 效能測量
+
+`scripts/measure-memory.sh <app 路徑> <秒數>` 會把 app 複製到 `measure/` 下的暫存目錄再啟動，量測 `ps` 的 RSS、`footprint` 的實體記憶體與峰值、CPU 時間與啟動時間；不會結束或取代已安裝在 `~/Applications` 的 app。`scripts/launch-time.swift` 用 LaunchServices 的完成回呼量測啟動時間，`scripts/ab-cpu.sh` 與 `scripts/trace-children.sh` 用來比較兩個版本的 CPU 與子程序數量。除錯時可在 app 的環境變數設定 `HG_TRACE_CHILDREN=1`，讓 `ProcessRunner` 把每次呼叫子程序的指令與耗時寫到 stderr；`HG_STARTUP_METRICS=1` 則印出啟動到選單就緒的時間。
 
 ## 贊助
 
