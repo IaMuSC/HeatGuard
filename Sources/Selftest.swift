@@ -16,6 +16,13 @@ public enum SelfTest {
         testEscaping()
         testSudoersGeneration()
         testSudoersRuleNameAndCommand()
+        testPasswordlessRuleStates()
+        testStatusIconMapping()
+        testSettingsLabelClarity()
+        testSettingsTouchIDDefault()
+        testEnableRefreshesStatusIcon()
+        testInFlightSampleCannotUndoEnable()
+        testAutomaticEnableDoesNotRequireTouchID()
         testMenuUpdatePolicy()
         testSafetyPolicy()
         testSponsorLinkRules()
@@ -123,8 +130,8 @@ public enum SelfTest {
         check(shell == "'/tmp/heat guard'\\''s file'", "shell escaping incorrect: \(shell)")
 
         let savedRule = SudoersInstaller.rule(username: "tester")
-        check(savedRule == "tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0",
-              "sudoers rule is not exactly the expected string")
+        check(savedRule == "tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0",
+              "sudoers rule does not allow exactly turn-on and turn-off: \(savedRule ?? "nil")")
         check(SudoersInstaller.rule(username: "bad account") == nil,
               "sudoers generation rejects unsafe account names")
     }
@@ -136,6 +143,21 @@ public enum SelfTest {
               "sudoers install target is not the name on the user's Mac")
         check(SudoersInstaller.allowedCommand == ["/usr/bin/pmset", "-a", "disablesleep", "0"],
               "allowed command is not the automatic turn-off command")
+        check(SudoersInstaller.allowedOnCommand == ["/usr/bin/pmset", "-a", "disablesleep", "1"],
+              "allowed turn-on command is not the exact pmset invocation")
+        if let rule = SudoersInstaller.rule(username: "tester") {
+            check(rule.contains("/usr/bin/pmset -a disablesleep 1"),
+                  "the rule must allow turn-on so Touch ID can replace the password dialog")
+            check(rule.contains(", /usr/bin/pmset -a disablesleep 0"),
+                  "the rule must still allow turn-off")
+            check(!rule.contains("*"), "the rule must not contain a wildcard")
+            check(!rule.contains("NOPASSWD: ALL"), "the rule must not grant every command")
+            check(rule.hasSuffix(" " + SudoersInstaller.allowedCommand.joined(separator: " ")),
+                  "rule text does not end with the allowed command")
+            check(rule.hasPrefix("tester ALL=(root) NOPASSWD: "), "rule text lost the NOPASSWD prefix")
+        } else {
+            check(false, "rule generation failed for a valid account name")
+        }
         if let rule = SudoersInstaller.rule(username: "tester") {
             check(rule.hasSuffix(" " + SudoersInstaller.allowedCommand.joined(separator: " ")),
                   "rule text does not end with the allowed command")
@@ -148,6 +170,225 @@ public enum SelfTest {
             check(!script.contains("heatguard-off"), "install script still references the old filename")
         } else {
             check(false, "install script generation failed for a valid account name")
+        }
+    }
+
+    /// Rule states: an off-only 1.1.x rule must be offered an upgrade, and a
+    /// rule that covers both commands must allow both directions.
+    private static func testPasswordlessRuleStates() {
+        check(PasswordlessRuleState.none.allowsOff == false, "no rule must not allow passwordless turn-off")
+        check(PasswordlessRuleState.none.allowsOn == false, "no rule must not allow passwordless turn-on")
+        check(PasswordlessRuleState.none.needsUpgrade == false, "no rule needs installing, not upgrading")
+        check(PasswordlessRuleState.offOnly.allowsOff == true, "off-only rule must allow passwordless turn-off")
+        check(PasswordlessRuleState.offOnly.allowsOn == false, "off-only rule must not allow passwordless turn-on")
+        check(PasswordlessRuleState.offOnly.needsUpgrade == true, "off-only rule must offer the upgrade")
+        check(PasswordlessRuleState.onAndOff.allowsOff == true, "on+off rule must allow passwordless turn-off")
+        check(PasswordlessRuleState.onAndOff.allowsOn == true, "on+off rule must allow passwordless turn-on")
+        check(PasswordlessRuleState.onAndOff.needsUpgrade == false, "on+off rule needs no upgrade")
+        check(PasswordlessRuleState.none.labelKey == "settings.touchID.rule.none"
+              && PasswordlessRuleState.offOnly.labelKey == "settings.touchID.rule.offOnly"
+              && PasswordlessRuleState.onAndOff.labelKey == "settings.touchID.rule.onAndOff",
+              "rule state labels must resolve in both languages")
+        for state in [PasswordlessRuleState.none, .offOnly, .onAndOff] {
+            for language in LocalizationTable.supportedLanguages {
+                check(!LocalizationTable.rawValue(state.labelKey, language: language).isEmpty,
+                      "missing rule-state label \(state.labelKey) for \(language)")
+            }
+        }
+    }
+
+    /// The status-bar glyph must follow the state alone. This is the regression
+    /// that made turning ON keep showing the empty cup.
+    private static func testStatusIconMapping() {
+        let enabled = StatusIcon.appearance(sleepDisabled: true, alertLevel: .normal)
+        let disabled = StatusIcon.appearance(sleepDisabled: false, alertLevel: .normal)
+        check(enabled.symbolName == StatusIcon.enabledSymbol,
+              "sleep prevention on must use the filled cup, got \(enabled.symbolName)")
+        check(disabled.symbolName == StatusIcon.disabledSymbol,
+              "sleep prevention off must use the empty cup, got \(disabled.symbolName)")
+        check(enabled.symbolName != disabled.symbolName, "the two states must not share a symbol")
+        check(enabled.badge.isEmpty && disabled.badge.isEmpty, "normal level must show no badge")
+        check(StatusIcon.appearance(sleepDisabled: true, alertLevel: .yellow).badge == " 🟡",
+              "yellow level must show the yellow badge")
+        check(StatusIcon.appearance(sleepDisabled: false, alertLevel: .red).badge == " 🔴",
+              "red level must show the red badge")
+        check(StatusIcon.appearance(for: PowerStatus(sleepDisabled: true,
+                                                    ownsSleepDisabled: true,
+                                                    available: true,
+                                                    reading: PowerReading(sleepDisabled: true),
+                                                    alertLevel: .normal,
+                                                    pendingAutoOff: false,
+                                                    warning: nil)).symbolName == StatusIcon.enabledSymbol,
+              "a whole PowerStatus must map to the filled cup")
+    }
+
+    /// User feedback: 「連續次數（每次檢查）」 and 「自訂項目」 did not say what they meant.
+    /// Each field must carry a plain label and help text in BOTH languages.
+    private static func testSettingsLabelClarity() {
+        for language in LocalizationTable.supportedLanguages {
+            let samples = LocalizationTable.rawValue("settings.samples", language: language)
+            check(samples != "連續次數（每次檢查）" && samples != "Consecutive checks",
+                  "settings.samples is still the unclear old label in \(language)")
+            check(!samples.isEmpty, "settings.samples must exist in \(language)")
+            let samplesHelp = LocalizationTable.rawValue("settings.samples.help", language: language)
+            // Two substitutions: the interval, and the interval again so 3 reads
+            // as "about 3 × N seconds".
+            check(samplesHelp.components(separatedBy: "%@").count == 3,
+                  "settings.samples.help must take the interval twice in \(language)")
+            check(!samplesHelp.isEmpty && samplesHelp != "settings.samples.help",
+                  "settings.samples.help must exist in \(language)")
+
+            let custom = LocalizationTable.rawValue("settings.auto.custom", language: language)
+            check(custom.contains("app:Xcode"), "custom help must name app:Xcode in \(language)")
+            check(custom.contains("python"), "custom help must name a plain process in \(language)")
+            check(custom.contains(","), "custom help must mention comma separation in \(language)")
+            let label = LocalizationTable.rawValue("settings.auto.customLabel", language: language)
+            check(label != "自訂項目" && label != "Custom items",
+                  "settings.auto.customLabel is still the unclear old label in \(language)")
+
+            let touchID = LocalizationTable.rawValue("settings.touchID", language: language)
+            check(!touchID.isEmpty && touchID != "settings.touchID", "settings.touchID must exist in \(language)")
+            let help = LocalizationTable.rawValue("settings.touchID.help", language: language)
+            check(!help.isEmpty && help != "settings.touchID.help",
+                  "settings.touchID.help must explain automatic turn-on in \(language)")
+        }
+    }
+
+    private static func testSettingsTouchIDDefault() {
+        Settings.reset()
+        check(Settings.current.requireTouchIDToEnable == true,
+              "Touch ID on turn-on must be on by default")
+        var settings = Settings.current
+        settings.requireTouchIDToEnable = false
+        settings.save()
+        check(Settings.current.requireTouchIDToEnable == false, "Touch ID preference must persist")
+        check(AppSettings().requireTouchIDToEnable == true, "a default AppSettings must require Touch ID")
+        Settings.reset()
+        check(Settings.current.requireTouchIDToEnable == true, "reset must restore the Touch ID default")
+    }
+
+    /// An enable completion must leave the controller in the state that maps to
+    /// the filled cup, and must not be reverted by a read that was still in
+    /// flight when the enable finished.
+    private static func testEnableRefreshesStatusIcon() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
+        check(bootstrap == .sleepDisabled, "scripted backend should bootstrap as off")
+        let enable = waitFor { completion in controller.enableSleep(requireBiometrics: true, completion: completion) }
+        check(enable == .succeeded, "scripted enable should succeed")
+        let symbol = StatusIcon.appearance(for: controller.status()).symbolName
+        check(symbol == StatusIcon.enabledSymbol,
+              "an enable completion must map to the filled cup, got \(symbol)")
+        check(controller.ownsSleepDisabled, "controller should own sleep after enable")
+        check(backend.biometricRequests.last?.required == true,
+              "manual enable must request Touch ID")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Race found while investigating 「turning ON does not switch back to the
+    /// full cup」: `pmset -g` read that was already running when the enable
+    /// finished carried the pre-enable value and flopped the cup back.
+    private static func testInFlightSampleCannotUndoEnable() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        // A sample that is read at the top but delivers while the enable runs.
+        controller.sampleNow()
+        let enable = waitFor { completion in controller.enableSleep(requireBiometrics: false, completion: completion) }
+        check(enable == .succeeded, "scripted enable should succeed while a sample is open")
+        let stale = backend.releasePendingReads()
+        check(stale == 1, "the in-flight sample should still be running, released \(stale)")
+        check(controller.status().reading.sleepDisabled == true,
+              "an in-flight sample must not undo a completed enable")
+        check(StatusIcon.appearance(for: controller.status()).symbolName == StatusIcon.enabledSymbol,
+              "the status icon must stay on the filled cup after the stale sample lands")
+        // A later read is authoritative again: an external `pmset` wins.
+        backend.reading.sleepDisabled = false
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        check(controller.status().reading.sleepDisabled == false,
+              "an external pmset change must still be picked up on the next sample")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Automatic turn-on is unattended, so it must never ask for Touch ID.
+    private static func testAutomaticEnableDoesNotRequireTouchID() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        let automatic = waitFor { completion in controller.enableSleep(requireBiometrics: false, completion: completion) }
+        check(automatic == .succeeded, "scripted automatic enable should succeed")
+        check(backend.biometricRequests.contains(where: { $0.enabled && $0.required == false }),
+              "automatic enable must not require Touch ID")
+        // Turn off, then enable through the manual path: that one does ask.
+        _ = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(requireBiometrics: true, completion: completion) }
+        check(backend.biometricRequests.last?.required == true, "manual enable must require Touch ID")
+        // Automatic turn-off stays prompt-free either way.
+        let off = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
+        check(off == .succeeded, "automatic turn-off should succeed")
+        check(backend.setCalls.last?.allowPrompt == false,
+              "automatic turn-off must not open an administrator prompt")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// A backend that holds power reads open so a read still in flight when a
+    /// local change completes can be delivered afterwards, exactly as it happens
+    /// when `pmset -g` is slow.
+    private final class ScriptedPowerBackend: PowerBackend {
+        private let lock = NSLock()
+        private var reads: [(PowerReading?, (PowerReading?) -> Void)] = []
+        public var reading: PowerReading
+        public var setCalls: [(enabled: Bool, allowPrompt: Bool)] = []
+        public var biometricRequests: [(enabled: Bool, required: Bool)] = []
+
+        init(reading: PowerReading) { self.reading = reading }
+
+        public func readPowerState(completion: @escaping (PowerReading?) -> Void) {
+            lock.lock()
+            // Snapshot at call time, before any pending local change.
+            reads.append((reading, completion))
+            lock.unlock()
+        }
+
+        public func setSleepDisabled(_ enabled: Bool,
+                                     allowPrompt: Bool,
+                                     completion: @escaping (SetResult) -> Void) {
+            setSleepDisabled(enabled, requireBiometrics: false, allowPrompt: allowPrompt, completion: completion)
+        }
+
+        public func setSleepDisabled(_ enabled: Bool,
+                                     requireBiometrics: Bool,
+                                     allowPrompt: Bool,
+                                     completion: @escaping (SetResult) -> Void) {
+            lock.lock()
+            biometricRequests.append((enabled: enabled, required: requireBiometrics))
+            setCalls.append((enabled: enabled, allowPrompt: allowPrompt))
+            reading.sleepDisabled = enabled
+            lock.unlock()
+            completion(.succeeded)
+        }
+
+        /// Delivers every held read and returns how many were pending.
+        public func releasePendingReads() -> Int {
+            lock.lock()
+            let pending = reads
+            reads.removeAll()
+            lock.unlock()
+            for (value, completion) in pending { completion(value) }
+            return pending.count
         }
     }
 
@@ -179,9 +420,8 @@ public enum SelfTest {
         check(script.contains("'/tmp/heat-guard.sudoers'"), "install script lacks quoted temp path")
         check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script lacks target path")
         check(script.contains("with administrator privileges"), "install script lacks administrator privileges")
-        check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/cmp -s")
-              && script.contains("root:wheel:440"), "install script validates and protects existing rule")
-        check(!script.contains("/usr/bin/pmset -a disablesleep 1"), "install script accidentally allows enabling no-sleep")
+        check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/install -m 0440 -o root -g wheel")
+              && script.contains("/usr/bin/grep -q 'disablesleep'"), "install script must validate and only replace a HeatGuard rule")
     }
 
     private static func testSafetyPolicy() {

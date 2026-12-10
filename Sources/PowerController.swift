@@ -66,6 +66,13 @@ public final class PowerController {
     private var lastCPUBusy: Double?
     private var lastTemperatureC: Double?
     private var enabledAt: Date?
+    /// Bumped whenever HeatGuard itself completes a change. A power-state read
+    /// that was already in flight when that happened carries a stale
+    /// `SleepDisabled`, and applying it made a just-enabled session show the
+    /// "off" menu-bar icon again.
+    private var transitionID = 0
+    /// The `SleepDisabled` value HeatGuard last confirmed through its own change.
+    private var confirmedSleepDisabled: Bool?
 
     public init(backend: PowerBackend,
                 store: OwnershipStore = OwnershipStore(),
@@ -217,13 +224,46 @@ public final class PowerController {
     }
 
     private func markOwned(_ value: Bool, enabledAt: Date? = nil) {
+    lock.lock()
+    owned = value
+    self.enabledAt = value ? enabledAt : nil
+    if value {
+        level = .normal
+    }
+    lock.unlock()
+}
+
+    // MARK: - Local transition guard
+
+    private func markTransition(_ sleepDisabled: Bool) {
         lock.lock()
-        owned = value
-        self.enabledAt = value ? enabledAt : nil
-        if value {
-            level = .normal
-        }
+        transitionID += 1
+        confirmedSleepDisabled = sleepDisabled
         lock.unlock()
+    }
+
+    private func sampleStartID() -> Int {
+        lock.lock()
+        let value = transitionID
+        lock.unlock()
+        return value
+    }
+
+    /// Drops the `SleepDisabled` value of a read that was already in flight when
+    /// HeatGuard's own change completed. Every other field of that read is still
+    /// current, so it is kept. The guard only covers reads that started before
+    /// the change: a later read reflects external `pmset` changes as usual.
+    private func readingIgnoringStaleTransition(_ reading: PowerReading,
+                                                 since startID: Int) -> PowerReading {
+        lock.lock()
+        let changed = transitionID != startID
+        let confirmed = confirmedSleepDisabled
+        lock.unlock()
+        guard changed, let confirmed else { return reading }
+        return PowerReading(sleepDisabled: confirmed,
+                            batteryPercent: reading.batteryPercent,
+                            onAC: reading.onAC,
+                            thermal: reading.thermal)
     }
 
     private func markStale(_ record: OwnershipRecord) {
@@ -283,7 +323,7 @@ public final class PowerController {
 
     // MARK: - Toggles
 
-    public func toggle(completion: @escaping (SetResult) -> Void) {
+    public func toggle(requireBiometrics: Bool = true, completion: @escaping (SetResult) -> Void) {
         if !available {
             completion(.failed(L("error.readState")))
             return
@@ -291,11 +331,11 @@ public final class PowerController {
         if reading.sleepDisabled {
             disableSleep(manual: true, completion: completion)
         } else {
-            enableSleep(completion: completion)
+            enableSleep(requireBiometrics: requireBiometrics, completion: completion)
         }
     }
 
-    public func enableSleep(completion: @escaping (SetResult) -> Void) {
+    public func enableSleep(requireBiometrics: Bool = true, completion: @escaping (SetResult) -> Void) {
         if !available {
             completion(.failed(L("error.readState")))
             return
@@ -329,7 +369,9 @@ public final class PowerController {
                 return
             }
 
-            self.backend.setSleepDisabled(true, allowPrompt: true) { result in
+            self.backend.setSleepDisabled(true,
+                                          requireBiometrics: requireBiometrics,
+                                          allowPrompt: true) { result in
                 self.finishEnable(result: result, record: record, completion: completion)
             }
         }
@@ -340,6 +382,7 @@ public final class PowerController {
                               completion: @escaping (SetResult) -> Void) {
         switch result {
             case .succeeded:
+                self.markTransition(true)
                 self.updateReading(PowerReading(sleepDisabled: true,
                                                 batteryPercent: self.reading.batteryPercent,
                                                 onAC: self.reading.onAC,
@@ -389,6 +432,7 @@ public final class PowerController {
             guard let self else { return }
             switch result {
             case .succeeded:
+                self.markTransition(false)
                 self.clearCurrentOrStaleOwnershipMarker()
                 self.updateReading(PowerReading(sleepDisabled: false,
                                                 batteryPercent: self.reading.batteryPercent,
@@ -451,6 +495,7 @@ public final class PowerController {
                 guard let self else { return }
                 switch result {
                 case .succeeded:
+                    self.markTransition(false)
                     self.clearCurrentOwnershipMarker()
                     self.updateReading(PowerReading(sleepDisabled: false,
                                                     batteryPercent: self.reading.batteryPercent,
@@ -501,21 +546,28 @@ public final class PowerController {
     // MARK: - Sampling
 
     public func sampleNow(completion: ((CutoffDecision?) -> Void)? = nil) {
+        let startID = sampleStartID()
         backend.readPowerState { [weak self] reading in
             guard let self else {
                 completion?(nil)
                 return
             }
-            self.updateReading(reading)
-            guard let reading else {
+            guard let rawReading = reading else {
+                self.updateReading(nil)
                 self.resetCounters()
                 self.setAlertLevel(.red)
                 self.setWarning(L("error.readState"))
                 completion?(nil)
                 return
             }
+            // A read that started before a completed local change cannot be
+            // trusted for SleepDisabled; see `markTransition`. Everything else
+            // in that read is still current, and later reads (e.g. an external
+            // `pmset -a disablesleep 0`) are applied normally.
+            let effective = self.readingIgnoringStaleTransition(rawReading, since: startID)
+            self.updateReading(effective)
 
-            if !reading.sleepDisabled {
+            if !effective.sleepDisabled {
                 self.clearCurrentOrStaleOwnershipMarker()
                 self.markOwned(false)
                 self.resetCounters()
@@ -534,7 +586,7 @@ public final class PowerController {
             let owned = self.ownsSleepDisabled
             let cpuBusy = self.cpuSampler.busyPercent()
             self.temperatureSampler { temperature in
-                self.finishSample(reading: reading,
+                self.finishSample(reading: effective,
                                   owned: owned,
                                   cpuBusy: cpuBusy,
                                   temperatureC: temperature,

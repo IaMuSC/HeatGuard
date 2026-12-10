@@ -12,7 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var pollTimer: DispatchSourceTimer?
     private var signalSources: [DispatchSourceSignal] = []
     private var powerOffObserver: NSObjectProtocol?
-    private var ruleStatus: Bool?
+    private var ruleStatus: PasswordlessRuleState?
+    /// Symbol currently applied to the status item, so the glyph can be forced
+    /// to update when the state flips (AppKit ignores a repeat assignment).
+    private var appliedSymbol: String?
+    /// Cached template images, keyed by symbol name. `NSImage(systemSymbolName:)`
+    /// is not free, so it is looked up once per symbol.
+    private static var symbolImages: [String: NSImage] = [:]
     private var didAskAboutStaleMarker = false
     private var sampleInFlight = false
     private var terminationInProgress = false
@@ -27,16 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var triggerState = AutoTriggerState()
     private var lastTriggerMatches: [String] = []
 
-    private static let emptyCup: NSImage? = {
-        let image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: L("app.name"))
+    private static func symbolImage(named name: String) -> NSImage? {
+        if let cached = symbolImages[name] { return cached }
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: L("app.name"))
         image?.isTemplate = true
+        if let image { symbolImages[name] = image }
         return image
-    }()
-    private static let filledCup: NSImage? = {
-        let image = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: L("app.name"))
-        image?.isTemplate = true
-        return image
-    }()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.registerDefaults()
@@ -182,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func toggleSleep() {
-        controller.toggle { [weak self] result in
+        controller.toggle(requireBiometrics: Settings.current.requireTouchIDToEnable) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
@@ -221,14 +224,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 Settings.save(settings)
                 self.restartTimerOrWarn()
-                self.restartTimerOrWarn()
                 self.configureAutoTrigger()
                 self.sampleNow()
             }
         }
+        settingsWindow?.ruleState = ruleStatus ?? .none
         settingsWindow?.show()
     }
 
+    /// Automatic turn-on is unattended, so it never asks for Touch ID. When the
+    /// passwordless rule covers turn-on, `sudo -n` succeeds with no prompt.
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
@@ -260,11 +265,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             deliverWarning(L("error.ruleValidation"), showDialog: true)
             return
         }
+        // 1.1.x installed a rule that only allowed turn-off. Offer the upgrade
+        // explicitly instead of silently failing to install a different rule.
+        let upgradeNeeded = ruleStatus.map { $0.needsUpgrade } ?? true
         let alert = NSAlert()
-        alert.messageText = L("rule.explain.title")
-        alert.informativeText = L("rule.explain.message", rule)
+        if upgradeNeeded {
+            alert.messageText = L("rule.upgrade.title")
+            alert.informativeText = L("rule.upgrade.message", SudoersInstaller.path, rule, SudoersInstaller.path)
+            alert.addButton(withTitle: L("rule.upgrade.action"))
+        } else {
+            alert.messageText = L("rule.explain.title")
+            alert.informativeText = L("rule.explain.message", SudoersInstaller.path, rule)
+            alert.addButton(withTitle: L("rule.explain.action"))
+        }
         alert.alertStyle = .warning
-        alert.addButton(withTitle: L("rule.explain.action"))
         alert.addButton(withTitle: L("button.cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
@@ -273,7 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 switch result {
                 case .succeeded:
-                    self.deliverNotice(L("notice.ruleInstalled"), body: "")
+                    let notice = self.ruleStatus?.needsUpgrade == true ? L("notice.ruleUpgraded") : L("notice.ruleInstalled")
+                    self.deliverNotice(notice, body: "")
                 case .cancelled:
                     self.showAlert(L("error.cancelled"), style: .informational)
                 case .failed(let message):
@@ -286,15 +301,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// The sudoers check spawns `stat` and `visudo`. Those are only needed to
-    /// relabel a menu item, so they run when the menu opens and are then cached
-    /// until an explicit invalidate (after an install, or at launch).
+    /// The sudoers check spawns `sudo -n -l`. Those are only needed to relabel a
+    /// menu item, so they run when the menu opens and are then cached until an
+    /// explicit invalidate (after an install, or at launch).
     private func refreshRuleStatusIfNeeded() {
         guard ruleStatus == nil else { return }
-        SudoersInstaller.isInstalled(username: NSUserName()) { [weak self] installed in
+        SudoersInstaller.state(username: NSUserName()) { [weak self] state in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.ruleStatus = installed
+                self.ruleStatus = state
+                self.settingsWindow?.ruleState = state
                 self.rebuildMenu()
             }
         }
@@ -342,8 +358,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Enabling keeps the normal administrator prompt (Touch ID can answer it).
-    /// It runs at most once per trigger run, so a cancel is not asked again.
+    /// Enabling keeps the administrator fallback when the passwordless rule is
+    /// absent. It runs at most once per trigger run, so a cancel is not asked again.
     private func beginAutoEnable(matches: [String]) {
         let reading = controller.reading
         if let blocker = AutoTriggerPolicy.enableBlocker(thermal: reading.thermal,
@@ -353,7 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             notifyEvent(L("auto.skipped"), body: blocker.localizedDescription)
             return
         }
-        controller.enableSleep { [weak self] result in
+        // Unattended: never a Touch ID prompt. Without a rule that covers
+        // turn-on this fails and is reported instead of prompting in the background.
+        controller.enableSleep(requireBiometrics: false) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
@@ -544,22 +562,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         alert.runModal()
     }
 
-    /// Cheap per-sample update: the status-bar glyph, badge, and tooltip.
-    /// Symbol images are looked up once; `NSImage(systemSymbolName:)` is not
-    /// free and a sample runs every few seconds.
+    /// Updates the status-bar glyph, badge, and tooltip.
+    ///
+    /// Called on every state change (bootstrap, every sample, every
+    /// enable/disable completion), whether or not the menu is open. The glyph is
+    /// derived from state via `StatusIcon`, so the "off" cup cannot linger after
+    /// turn-on just because the menu body was not rebuilt.
     private func updateStatusItem() {
-        guard statusItem != nil else { return }
+        guard statusItem != nil, let button = statusItem.button else { return }
         let state = controller.status()
         let owned = controller.ownsSleepDisabled
-        if let button = statusItem.button {
-            button.image = state.reading.sleepDisabled ? Self.filledCup : Self.emptyCup
-            switch state.alertLevel {
-            case .normal: button.title = ""
-            case .yellow: button.title = " 🟡"
-            case .red: button.title = " 🔴"
-            }
-            button.toolTip = statusTitle(state: state, owned: owned)
+        let appearance = StatusIcon.appearance(for: state)
+        if appliedSymbol != appearance.symbolName {
+            // Clearing first forces AppKit to re-render: assigning the cached
+            // NSImage object again is a no-op for the status item's button.
+            button.image = nil
+            button.image = Self.symbolImage(named: appearance.symbolName)
+            appliedSymbol = appearance.symbolName
         }
+        button.title = appearance.badge
+        button.toolTip = statusTitle(state: state, owned: owned)
     }
 
     private func refreshMenu() {
@@ -603,7 +625,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             items.append(disabledItem(warning))
         }
         if let ruleStatus {
-            items.append(disabledItem(L(ruleStatus ? "notice.ruleInstalled" : "notice.ruleMissing")))
+            let ruleKey: String
+            switch ruleStatus {
+            case .none: ruleKey = "notice.ruleMissing"
+            case .offOnly: ruleKey = "notice.ruleOffOnly"
+            case .onAndOff: ruleKey = "notice.ruleInstalled"
+            }
+            items.append(disabledItem(L(ruleKey)))
         }
         if Settings.current.autoTriggerEnabled {
             let line = lastTriggerMatches.isEmpty
@@ -636,8 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         items.append(login)
-        let rule = NSMenuItem(title: L(ruleStatus == true ? "menu.settings.rule.installed" : "menu.settings.rule"),
-                              action: #selector(installPasswordlessRule), keyEquivalent: "")
+        let rule = NSMenuItem(title: L(ruleMenuKey()), action: #selector(installPasswordlessRule), keyEquivalent: "")
         rule.target = self
         items.append(rule)
         let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
@@ -696,6 +723,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         MenuUpdatePolicy.key(isSeparator: item.isSeparatorItem,
                              action: item.action.map { NSStringFromSelector($0) },
                              submenuItemCount: item.submenu?.items.count)
+    }
+
+    private func ruleMenuKey() -> String {
+        switch ruleStatus ?? .none {
+        case .offOnly: return "menu.settings.rule.upgrade"
+        case .onAndOff: return "menu.settings.rule.installed"
+        case .none: return "menu.settings.rule"
+        }
     }
 
     private func statusTitle(state: PowerStatus, owned: Bool) -> String {

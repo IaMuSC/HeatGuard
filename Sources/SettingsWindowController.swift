@@ -1,6 +1,11 @@
 import Cocoa
 
+/// Field labels are short; every field that needs explaining also gets a short
+/// grey caption directly underneath it (plus a tooltip). Mu reported that
+/// 「連續次數（每次檢查）」 and 「自訂項目」 did not say what they meant.
 final class SettingsWindowController: NSObject {
+    private static let captionWidth: CGFloat = 232
+
     let window: NSWindow
     var onSave: ((AppSettings) -> Void)?
     private var fields: [String: NSTextField] = [:]
@@ -16,9 +21,13 @@ final class SettingsWindowController: NSObject {
     private let customField = NSTextField(string: "")
     private let gracePopup = NSPopUpButton()
     private let notifyEnabled = NSButton(checkboxWithTitle: L("settings.notify"), target: nil, action: nil)
+    private let touchIDEnabled = NSButton(checkboxWithTitle: L("settings.touchID"), target: nil, action: nil)
+    private let ruleStatusField = NSTextField(labelWithString: "")
+    /// Refreshed by the app delegate when the window opens.
+    var ruleState: PasswordlessRuleState = .none
 
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 700),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L("settings.title")
         window.isReleasedWhenClosed = false
@@ -31,7 +40,9 @@ final class SettingsWindowController: NSObject {
         addNumberRow(grid, key: "redCPU", label: "settings.cpuRed", width: 72)
         addNumberRow(grid, key: "yellowTemperature", label: "settings.tempYellow", width: 72)
         addNumberRow(grid, key: "redTemperature", label: "settings.tempRed", width: 72)
+        // Help text under the field: one check is one sample every N seconds.
         addNumberRow(grid, key: "consecutiveSamples", label: "settings.samples", width: 72)
+        addCaptionRow(grid, text: L("settings.samples.help", String(intervalSeconds()), String(intervalSeconds())))
         addNumberRow(grid, key: "batteryCutoffPercent", label: "settings.batteryCutoff", width: 72)
         grid.addRow(with: [batteryEnabled, NSView()])
         grid.addRow(with: [unpluggedEnabled, NSView()])
@@ -41,19 +52,28 @@ final class SettingsWindowController: NSObject {
         grid.addRow(with: [NSTextField(labelWithString: L("settings.autoTimer")), timerPopup])
 
         grid.addRow(with: [autoEnabled, NSView()])
+        cliChecked.toolTip = "claude, codex, gemini, aider, cursor-agent, ollama"
+        notifyEnabled.toolTip = L("settings.notify.help")
         for box in [cliChecked, cursorChecked, antigravityChecked, windsurfChecked, vscodeChecked] {
             grid.addRow(with: [box, NSView()])
         }
-        customField.placeholderString = "app:Name, process"
+        customField.placeholderString = "app:Xcode, python"
         customField.toolTip = L("settings.auto.custom")
         customField.widthAnchor.constraint(equalToConstant: 220).isActive = true
         grid.addRow(with: [NSTextField(labelWithString: L("settings.auto.customLabel")), customField])
+        addCaptionRow(grid, text: L("settings.auto.custom"))
         for seconds in [60, 120, 300, 600] {
             gracePopup.addItem(withTitle: L("settings.auto.grace.\(seconds)"))
             gracePopup.lastItem?.tag = seconds
         }
         grid.addRow(with: [NSTextField(labelWithString: L("settings.auto.grace")), gracePopup])
-        grid.addRow(with: [notifyEnabled, NSView()])
+
+        grid.addRow(with: [NSTextField(labelWithString: L("settings.notify")), notifyEnabled])
+        addCaptionRow(grid, text: L("settings.notify.help"))
+
+        grid.addRow(with: [touchIDEnabled, NSView()])
+        addCaptionRow(grid, text: L("settings.touchID.help"))
+        grid.addRow(with: [NSTextField(labelWithString: L("settings.touchID.rulePrefix")), ruleStatusField])
 
         let save = NSButton(title: L("button.save"), target: self, action: #selector(saveSettings))
         save.keyEquivalent = "\r"
@@ -73,12 +93,26 @@ final class SettingsWindowController: NSObject {
         window.center()
     }
 
+    /// The real, current sampling interval, so the help text is never a guess.
+    private func intervalSeconds() -> Int {
+        max(1, Settings.current.sampleIntervalSeconds)
+    }
+
     private func addNumberRow(_ grid: NSGridView, key: String, label: String, width: CGFloat) {
         let field = NSTextField(string: "")
         field.alignment = .right
         field.widthAnchor.constraint(equalToConstant: width).isActive = true
         fields[key] = field
         grid.addRow(with: [NSTextField(labelWithString: L(label)), field])
+    }
+
+    /// A small grey caption row, placed under the field above it.
+    private func addCaptionRow(_ grid: NSGridView, text: String) {
+        let caption = NSTextField(wrappingLabelWithString: text)
+        caption.font = NSFont.systemFont(ofSize: 10)
+        caption.textColor = .secondaryLabelColor
+        caption.preferredMaxLayoutWidth = Self.captionWidth
+        grid.addRow(with: [NSView(), caption])
     }
 
     func show() {
@@ -121,6 +155,9 @@ final class SettingsWindowController: NSObject {
             gracePopup.selectItem(withTag: 120)
         }
         notifyEnabled.state = settings.notificationsEnabled ? .on : .off
+        touchIDEnabled.state = settings.requireTouchIDToEnable ? .on : .off
+        touchIDEnabled.isEnabled = BiometricAuthenticator.isAvailable()
+        ruleStatusField.stringValue = L(ruleState.labelKey) + "\n" + L("rule.explain.uninstall", SudoersInstaller.path)
     }
 
     @objc private func saveSettings() {
@@ -147,6 +184,7 @@ final class SettingsWindowController: NSObject {
         settings.autoTriggerEnabled = autoEnabled.state == .on
         settings.notificationsEnabled = notifyEnabled.state == .on
         settings.autoTriggerGraceSeconds = gracePopup.selectedTag()
+        settings.requireTouchIDToEnable = touchIDEnabled.state == .on
 
         // Presets first, then custom entries; duplicates are dropped.
         var watched: [TriggerItem] = []

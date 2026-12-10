@@ -1,13 +1,52 @@
 #!/usr/bin/env python3
-"""Generate HeatGuard's app icon and ICNS file using only the Python standard library."""
+"""Generate HeatGuard's app icon (.iconset + .icns) with the standard library.
+
+The artwork is drawn in Python (no Pillow, no Xcode asset catalog). The PNGs are
+written to ``Resources/AppIcon.iconset`` using the names ``iconutil`` expects,
+and the ICNS is then built with ``iconutil`` when it is available.
+
+Why the change: the old writer labelled its PNG payloads ``icp4``/``icp5``/
+``icp6``. Those are legacy types (``icp6`` is the 48x48 slot, not 64x64) and the
+file had no Retina entries at all (``ic11``–``ic14``). NSImage is lenient and
+still drew something, but Icon Services -- the service Finder and Launchpad use
+-- could not build an icon family from it, so the app showed a blank/generic
+icon even after ``lsregister``. A normal ``iconutil``-built ICNS carries
+``ic04``, ``ic05``, ``ic06``, ``ic07``–``ic10`` and the ``@2x`` entries
+``ic11``–``ic14``.
+
+Requires only Command Line Tools. Without ``iconutil`` a pure-Python ICNS writer
+emits the same chunk types, so the script still works on other hosts.
+"""
 
 import math
 import os
 import struct
+import subprocess
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ICONSET = os.path.join(ROOT, "Resources", "AppIcon.iconset")
 OUTPUT = os.path.join(ROOT, "Resources", "AppIcon.icns")
+
+# The master is drawn at 2048x2048 and area-averaged down. Successive 2x box
+# downsamples are exactly equivalent to averaging the full block, so the small
+# sizes keep clean edges without re-running the drawing code.
+WORK_SIZE = 2048
+
+# iconutil iconset filename -> ICNS chunk type, with the PNG pixel size.
+ICNS_TYPES = [
+    ("icon_16x16.png", "ic04", 16),
+    ("icon_16x16@2x.png", "ic11", 32),
+    ("icon_32x32.png", "ic05", 32),
+    ("icon_32x32@2x.png", "ic12", 64),
+    ("icon_64x64.png", "ic06", 64),
+    ("icon_128x128.png", "ic07", 128),
+    ("icon_128x128@2x.png", "ic13", 256),
+    ("icon_256x256.png", "ic08", 256),
+    ("icon_256x256@2x.png", "ic14", 512),
+    ("icon_512x512.png", "ic09", 512),
+    ("icon_512x512@2x.png", "ic10", 1024),
+]
 
 
 def rgba(hex_color):
@@ -93,22 +132,40 @@ def encode_png(size, pixels):
     return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + png_chunk(b"IEND", b"")
 
 
-def make_icon(size):
-    scale = size / 1024 * 2
-    work_size = size * 2
-    pixels = bytearray(work_size * work_size * 4)
+def gradient_background(pixels, size):
+    """Full-bleed rounded square with a vertical navy-to-teal gradient.
+
+    The colour only depends on the row, so each row is written with one slice
+    assignment instead of one call per pixel.
+    """
     navy = rgba("#10243B")
     teal = rgba("#14536A")
-    corner = 220 * scale
-    for y in range(work_size):
-        amount = y / max(1, work_size - 1)
-        color = blend(navy, teal, amount * 0.72)
-        for x in range(work_size):
-            radius = corner
-            cx = min(max(x + 0.5, radius), work_size - radius)
-            cy = min(max(y + 0.5, radius), work_size - radius)
-            if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= radius * radius:
-                set_pixel(pixels, work_size, x, y, color)
+    radius = 220 * size / 1024
+    radius_squared = radius * radius
+    for y in range(size):
+        color = bytes(blend(navy, teal, (y / max(1, size - 1)) * 0.72))
+        cy = min(max(y + 0.5, radius), size - radius)
+        vertical = (y + 0.5 - cy) ** 2
+        span = size
+        if vertical > 0:
+            # Inside a rounded corner the row is narrower than the full square.
+            span = 2 * (size / 2 - (radius - math.sqrt(max(0.0, radius_squared - vertical))))
+        left_edge = (size - span) / 2
+        right_edge = left_edge + span
+        # Pixel x is inside when its centre x+0.5 lies within the row's span.
+        left = int(max(0, math.ceil(left_edge - 0.5)))
+        right = int(min(size, math.floor(right_edge - 0.5) + 1))
+        if right <= left:
+            continue
+        start = (y * size + left) * 4
+        pixels[start:start + (right - left) * 4] = color * (right - left)
+
+
+def render_master():
+    size = WORK_SIZE
+    scale = size / 1024
+    pixels = bytearray(size * size * 4)
+    gradient_background(pixels, size)
 
     def scaled(value):
         return int(round(value * scale))
@@ -121,43 +178,86 @@ def make_icon(size):
             y = 225 + step * 4.4
             x = center + math.sin(step / 4.3 + index * 0.25) * 21
             points.append((scaled(x), scaled(y)))
-        line_path(pixels, work_size, points, scaled(27), wave_colors[index])
+        line_path(pixels, size, points, scaled(27), wave_colors[index])
 
     # Lid, seam, and tapered base.
-    rounded_rect(pixels, work_size, (scaled(255), scaled(403), scaled(769), scaled(553)), scaled(36), rgba("#DDE9F2"))
-    rounded_rect(pixels, work_size, (scaled(268), scaled(526), scaled(756), scaled(548)), scaled(8), rgba("#71889C"))
-    polygon(pixels, work_size,
+    rounded_rect(pixels, size, (scaled(255), scaled(403), scaled(769), scaled(553)), scaled(36), rgba("#DDE9F2"))
+    rounded_rect(pixels, size, (scaled(268), scaled(526), scaled(756), scaled(548)), scaled(8), rgba("#71889C"))
+    polygon(pixels, size,
             [(scaled(257), scaled(558)), (scaled(767), scaled(558)), (scaled(836), scaled(681)), (scaled(188), scaled(681))],
             rgba("#B7CAD8"))
-    polygon(pixels, work_size,
+    polygon(pixels, size,
             [(scaled(219), scaled(660)), (scaled(805), scaled(660)), (scaled(836), scaled(681)), (scaled(188), scaled(681))],
             rgba("#89A5B8"))
-    rounded_rect(pixels, work_size, (scaled(482), scaled(638), scaled(542), scaled(650)), scaled(6), rgba("#4E718A"))
+    rounded_rect(pixels, size, (scaled(482), scaled(638), scaled(542), scaled(650)), scaled(6), rgba("#4E718A"))
 
     # A small teal status light marks the awake state.
-    rounded_rect(pixels, work_size, (scaled(492), scaled(572), scaled(532), scaled(612)), scaled(20), rgba("#55E2C2"))
+    rounded_rect(pixels, size, (scaled(492), scaled(572), scaled(532), scaled(612)), scaled(20), rgba("#55E2C2"))
+    return size, pixels
 
-    downsampled = bytearray(size * size * 4)
-    for y in range(size):
-        for x in range(size):
-            source_indices = [((2 * y + dy) * work_size + 2 * x + dx) * 4 for dy in (0, 1) for dx in (0, 1)]
-            target = (y * size + x) * 4
+
+def downsample(pixels, size):
+    """Area-average 2x2 blocks. Exact and cheap; returns (size // 2, bytes)."""
+    half = size // 2
+    out = bytearray(half * half * 4)
+    stride = size * 4
+    for y in range(half):
+        row_a = (2 * y) * stride
+        row_b = row_a + stride
+        target = y * half * 4
+        for x in range(half):
+            src = 4 * x * 2
             for channel in range(4):
-                downsampled[target + channel] = sum(pixels[index + channel] for index in source_indices) // 4
-    return encode_png(size, downsampled)
+                value = (pixels[row_a + src + channel]
+                         + pixels[row_a + src + 4 + channel]
+                         + pixels[row_b + src + channel]
+                         + pixels[row_b + src + 4 + channel])
+                out[target + x * 4 + channel] = value // 4
+    return half, out
+
+
+def write_icns_python(path, images):
+    """Fallback ICNS writer using the standard PNG chunk types only."""
+    chunks = []
+    for _name, kind, pixels in ICNS_TYPES:
+        image = images[pixels]
+        chunks.append(kind.encode("ascii") + struct.pack(">I", len(image) + 8) + image)
+    payload = b"".join(chunks)
+    with open(path, "wb") as icon:
+        icon.write(b"icns" + struct.pack(">I", len(payload) + 8) + payload)
 
 
 def main():
-    os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
-    chunks = []
-    for size, kind in [(16, b"icp4"), (32, b"icp5"), (64, b"icp6"), (128, b"ic07"),
-                       (256, b"ic08"), (512, b"ic09"), (1024, b"ic10")]:
-        image = make_icon(size)
-        chunks.append(kind + struct.pack(">I", len(image) + 8) + image)
-    payload = b"".join(chunks)
-    with open(OUTPUT, "wb") as icon:
-        icon.write(b"icns" + struct.pack(">I", len(payload) + 8) + payload)
-    print(OUTPUT)
+    os.makedirs(ICONSET, exist_ok=True)
+    size, pixels = render_master()
+    images = {}
+    # 1024 is the largest iconset member; walk down to 16.
+    sizes = {}
+    current_size, current = size, pixels
+    while current_size >= 16:
+        if current_size <= 1024:
+            sizes[current_size] = current
+        current_size, current = downsample(current, current_size)
+    for name, _kind, pixel_size in ICNS_TYPES:
+        if pixel_size not in sizes:
+            continue
+        png = encode_png(pixel_size, sizes[pixel_size])
+        images[pixel_size] = png
+        if name == "icon_64x64.png":
+            # iconutil has no 64x64 iconset slot; ic06 comes from the fallback only.
+            continue
+        with open(os.path.join(ICONSET, name), "wb") as handle:
+            handle.write(png)
+
+    used_iconutil = False
+    try:
+        subprocess.run(["iconutil", "-c", "icns", ICONSET, "-o", OUTPUT],
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        used_iconutil = True
+    except (OSError, subprocess.CalledProcessError):
+        write_icns_python(OUTPUT, images)
+    print("iconset: %s" % ICONSET)
+    print("icns: %s (%s)" % (OUTPUT, "iconutil" if used_iconutil else "built-in writer"))
 
 
 if __name__ == "__main__":

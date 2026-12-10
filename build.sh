@@ -12,7 +12,11 @@ if [[ -e "$BUILD_ROOT" ]]; then
 fi
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$BUILD_ROOT/arm64" "$BUILD_ROOT/x86_64"
-if [[ ! -f Resources/AppIcon.icns ]]; then
+# Regenerate the icon when it is missing or older than the generator, so the
+# .icns always carries the full modern chunk set (ic04–ic05, ic07–ic10 and the
+# @2x entries ic11–ic14). A stale 1.1.1-era file has only icp4/icp5/icp6 +
+# ic07–ic10, which Finder's Icon Services renders as a blank icon.
+if [[ ! -f Resources/AppIcon.icns || Resources/AppIcon.icns -ot scripts/make-icon.py ]]; then
   python3 scripts/make-icon.py
 fi
 
@@ -23,7 +27,7 @@ for ARCH in arm64 x86_64; do
     -module-cache-path "$BUILD_ROOT/module-cache/${ARCH}" \
     -Xlinker -dead_strip \
     -o "$BUILD_ROOT/${ARCH}/HeatGuard" "${SOURCES[@]}" \
-    -framework Cocoa -framework ServiceManagement -framework IOKit -framework UserNotifications
+    -framework Cocoa -framework ServiceManagement -framework IOKit -framework UserNotifications -framework LocalAuthentication
 done
 
 lipo -create "$BUILD_ROOT/arm64/HeatGuard" "$BUILD_ROOT/x86_64/HeatGuard" \

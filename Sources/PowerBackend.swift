@@ -6,6 +6,22 @@ public protocol PowerBackend: AnyObject {
     func setSleepDisabled(_ enabled: Bool,
                           allowPrompt: Bool,
                           completion: @escaping (SetResult) -> Void)
+    /// `requireBiometrics` is only used when turning sleep prevention ON. It is
+    /// false for unattended automatic turn-on, which must never ask for Touch ID.
+    func setSleepDisabled(_ enabled: Bool,
+                          requireBiometrics: Bool,
+                          allowPrompt: Bool,
+                          completion: @escaping (SetResult) -> Void)
+}
+
+/// Backends that predate Touch ID keep their existing behavior.
+extension PowerBackend {
+    public func setSleepDisabled(_ enabled: Bool,
+                                 requireBiometrics: Bool,
+                                 allowPrompt: Bool,
+                                 completion: @escaping (SetResult) -> Void) {
+        setSleepDisabled(enabled, allowPrompt: allowPrompt, completion: completion)
+    }
 }
 
 public final class RealPowerBackend: PowerBackend {
@@ -68,7 +84,16 @@ public final class RealPowerBackend: PowerBackend {
     public func setSleepDisabled(_ enabled: Bool,
                                  allowPrompt: Bool,
                                  completion: @escaping (SetResult) -> Void) {
+        setSleepDisabled(enabled, requireBiometrics: false, allowPrompt: allowPrompt, completion: completion)
+    }
+
+    public func setSleepDisabled(_ enabled: Bool,
+                                 requireBiometrics: Bool,
+                                 allowPrompt: Bool,
+                                 completion: @escaping (SetResult) -> Void) {
         if !enabled {
+            // Turning off never asks for a fingerprint: the passwordless rule
+            // covers the exact `disablesleep 0` command and is tried first.
             // The 5 s timeout used to send a slow-but-valid `sudo -n` down the
             // password path. 15 s still returns quickly when the rule is absent.
             ProcessRunner.run("/usr/bin/sudo",
@@ -84,10 +109,40 @@ public final class RealPowerBackend: PowerBackend {
             }
             return
         }
-        if allowPrompt {
-            adminPrompt(enabled: true, completion: completion)
-        } else {
-            completion(.failed(L("error.passwordRuleMissing")))
+        if requireBiometrics {
+            // Touch ID first (with the passcode fallback the policy provides),
+            // then the passwordless command. This replaces the AppleScript
+            // administrator dialog, which has no fingerprint button.
+            BiometricAuthenticator.authenticate(reason: L("touchid.enable.reason")) { result in
+                switch result {
+                case .succeeded:
+                    self.enableUsingPasswordlessOrAdmin(allowPrompt: allowPrompt, completion: completion)
+                case .cancelled:
+                    completion(.cancelled)
+                case .failed(let message):
+                    completion(.failed(message))
+                }
+            }
+            return
+        }
+        enableUsingPasswordlessOrAdmin(allowPrompt: allowPrompt, completion: completion)
+    }
+
+    /// `sudo -n` is tried first so no password is needed when the rule covers ON.
+    /// Without the rule (or if sudo rejects it) the administrator prompt is still
+    /// available, exactly as in 1.1.1.
+    private func enableUsingPasswordlessOrAdmin(allowPrompt: Bool,
+                                                completion: @escaping (SetResult) -> Void) {
+        ProcessRunner.run("/usr/bin/sudo",
+                          ["-n"] + SudoersInstaller.allowedOnCommand,
+                          timeout: 15) { result in
+            if result?.status == 0 {
+                completion(.succeeded)
+            } else if !allowPrompt {
+                completion(.failed(L("error.passwordRuleMissingOn")))
+            } else {
+                self.adminPrompt(enabled: true, completion: completion)
+            }
         }
     }
 
@@ -117,6 +172,11 @@ public final class FakePowerBackend: PowerBackend {
     public var reading: PowerReading
     public var setResult: SetResult = .succeeded
     public var setCalls: [(enabled: Bool, allowPrompt: Bool)] = []
+    /// Records the Touch ID requirement separately so tests can prove that an
+    /// unattended automatic turn-on never asks for a fingerprint.
+    public var biometricRequests: [(enabled: Bool, required: Bool)] = []
+    /// Set to simulate the user cancelling Touch ID.
+    public var biometricResult: BiometricResult = .succeeded
 
     public init(reading: PowerReading = PowerReading()) {
         self.reading = reading
@@ -140,5 +200,15 @@ public final class FakePowerBackend: PowerBackend {
         }
         lock.unlock()
         completion(result)
+    }
+
+    public func setSleepDisabled(_ enabled: Bool,
+                                 requireBiometrics: Bool,
+                                 allowPrompt: Bool,
+                                 completion: @escaping (SetResult) -> Void) {
+        lock.lock()
+        biometricRequests.append((enabled: enabled, required: requireBiometrics))
+        lock.unlock()
+        setSleepDisabled(enabled, allowPrompt: allowPrompt, completion: completion)
     }
 }
