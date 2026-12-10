@@ -79,44 +79,51 @@ public final class FixedCPUSampler: CPUSampling {
 /// macmon is optional and is never required to run HeatGuard. A failed or
 /// absent source returns nil; nil is not a temperature of zero.
 public enum MacmonTemperature {
-    public static func path() -> String? {
+    /// Resolved once: probing the bundle and Homebrew paths on every sample
+    /// repeated the same filesystem work for an answer that cannot change while
+    /// the process is running.
+    private static let resolvedPath: String?? = {
         #if !arch(arm64)
-        return nil
+        return .some(nil)
         #else
         if let bundled = Bundle.main.path(forResource: "macmon", ofType: nil),
            FileManager.default.isExecutableFile(atPath: bundled) {
-            return bundled
+            return .some(bundled)
         }
         for candidate in ["/opt/homebrew/bin/macmon", "/usr/local/bin/macmon"] {
             if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
+                return .some(candidate)
             }
         }
-        return nil
+        return .some(nil)
         #endif
-    }
+    }()
+
+    public static func path() -> String? { resolvedPath ?? nil }
 
     public static func sample(completion: @escaping (Double?) -> Void) {
         guard let path = path() else {
             completion(nil)
             return
         }
-        ProcessRunner.run(path, ["pipe", "-s", "1", "-i", "1000"], timeout: 8) { result in
-            guard let result, result.status == 0,
-                  let line = result.stdout.split(whereSeparator: \.isNewline).first,
-                  let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let temperature = object["temp"] as? [String: Any] else {
-                completion(nil)
-                return
-            }
-            let value = temperature["cpu_temp_avg"]
-            if let value = value as? NSNumber {
-                let degrees = value.doubleValue
-                completion(degrees.isFinite ? degrees : nil)
-            } else {
-                completion(nil)
-            }
+        // `-s 1` asks macmon for exactly one sample, so the helper exits on its own
+        // after roughly one interval. Reading the first line directly also means
+        // a helper that streams forever (or hangs) is stopped instead of held
+        // open until the timeout, and removes the two pipe-reader blocks that
+        // ProcessRunner.run would otherwise start on every sample.
+        ProcessRunner.firstLine(path, ["pipe", "-s", "1", "-i", "1000"], timeout: 6) { line in
+            completion(line.flatMap(parseTemperature))
         }
+    }
+
+    public static func parseTemperature(_ line: String) -> Double? {
+        guard let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let temperature = object["temp"] as? [String: Any],
+              let value = temperature["cpu_temp_avg"] as? NSNumber else {
+            return nil
+        }
+        let degrees = value.doubleValue
+        return degrees.isFinite ? degrees : nil
     }
 }

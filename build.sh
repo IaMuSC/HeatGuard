@@ -21,12 +21,16 @@ SOURCES=(Sources/*.swift)
 for ARCH in arm64 x86_64; do
   swiftc -O -swift-version 5 -target "${ARCH}-apple-macos13.0" -sdk "$SDK" \
     -module-cache-path "$BUILD_ROOT/module-cache/${ARCH}" \
+    -Xlinker -dead_strip \
     -o "$BUILD_ROOT/${ARCH}/HeatGuard" "${SOURCES[@]}" \
     -framework Cocoa -framework ServiceManagement -framework IOKit -framework UserNotifications
 done
 
 lipo -create "$BUILD_ROOT/arm64/HeatGuard" "$BUILD_ROOT/x86_64/HeatGuard" \
   -output "$APP/Contents/MacOS/HeatGuard"
+# Strip local symbols and debug sections before signing. Fewer mapped code/data
+# pages means fewer resident pages right after launch.
+strip -x "$APP/Contents/MacOS/HeatGuard"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"

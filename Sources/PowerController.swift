@@ -317,16 +317,28 @@ public final class PowerController {
         }
 
         let record = store.currentRecord()
-        do {
-            try store.save(record)
-        } catch {
-            completion(.failed("Could not save ownership state: \(error.localizedDescription)"))
-            return
-        }
+        // state.json is a tiny file, but writing it from the main thread stalled
+        // the click that enables no-sleep for the duration of a disk write.
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try self.store.save(record)
+            } catch {
+                DispatchQueue.main.async {
+                    completion(.failed("Could not save ownership state: \(error.localizedDescription)"))
+                }
+                return
+            }
 
-        backend.setSleepDisabled(true, allowPrompt: true) { [weak self] result in
-            guard let self else { return }
-            switch result {
+            self.backend.setSleepDisabled(true, allowPrompt: true) { result in
+                self.finishEnable(result: result, record: record, completion: completion)
+            }
+        }
+    }
+
+    private func finishEnable(result: SetResult,
+                              record: OwnershipRecord,
+                              completion: @escaping (SetResult) -> Void) {
+        switch result {
             case .succeeded:
                 self.updateReading(PowerReading(sleepDisabled: true,
                                                 batteryPercent: self.reading.batteryPercent,
@@ -341,7 +353,6 @@ public final class PowerController {
                 self.clearCurrentOwnershipMarker()
             }
             completion(result)
-        }
     }
 
     public func disableSleep(manual: Bool, completion: @escaping (SetResult) -> Void) {
