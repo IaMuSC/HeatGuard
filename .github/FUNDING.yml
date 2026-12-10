@@ -1,0 +1,23 @@
+# GitHub Sponsors / funding links for HeatGuard.
+#
+# HeatGuard stays free. Nothing in this file enables a paid tier.
+# The entries below are intentionally commented out because the maintainer has not chosen a
+# funding platform yet. Uncomment and fill in a real account once one exists.
+#
+# Reference: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository
+
+# github: [SPONSOR_URL_TBD]     # Replace with a GitHub Sponsors username, e.g. github: [musheng]
+# patreon: SPONSOR_URL_TBD
+# open_collective: SPONSOR_URL_TBD
+# ko_fi: SPONSOR_URL_TBD
+# tidelift: SPONSOR_URL_TBD
+# community_bridge: SPONSOR_URL_TBD
+# liberapay: SPONSOR_URL_TBD
+# issuehunt: SPONSOR_URL_TBD
+# otechie: SPONSOR_URL_TBD
+# lfx_crowdfunding: SPONSOR_URL_TBD
+# custom: ['https://SPONSOR_URL_TBD']
+
+# The in-app "贊助 / Sponsor" menu item and About button read the URL from
+# Info.plist (HGSponsorURL, HGSponsorAlternateURL), not from this file. Keep them
+# consistent when a real destination is chosen.

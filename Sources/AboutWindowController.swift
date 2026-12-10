@@ -3,9 +3,11 @@ import Cocoa
 final class AboutWindowController: NSObject {
     private let window: NSWindow
     private let projectURL: URL?
+    private let sponsorURL = SponsorLink.destination
+    private let sponsorAlternateURL = SponsorLink.alternateDestination
 
     override init() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         let rawProjectURL = Bundle.main.infoDictionary?["HeatGuardProjectURL"] as? String ?? ""
         if let url = URL(string: rawProjectURL), url.host == "github.com", !rawProjectURL.contains("OWNER") {
@@ -13,7 +15,7 @@ final class AboutWindowController: NSObject {
         } else {
             projectURL = nil
         }
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 260),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 300),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "\(L("app.name"))"
         window.isReleasedWhenClosed = false
@@ -28,13 +30,26 @@ final class AboutWindowController: NSObject {
         let projectDescription = NSTextField(labelWithString: projectURL == nil ? L("about.projectDescription") : "")
         projectDescription.textColor = .secondaryLabelColor
         let macmon = linkButton(title: L("about.macmon"), action: #selector(openMacmon))
-        let close = NSButton(title: L("button.ok"), target: self, action: #selector(closeWindow))
-        close.keyEquivalent = "\r"
-
-        let links = NSStackView(views: [project, projectDescription, macmon])
+        var linkViews: [NSView] = [project, projectDescription, macmon]
+        if sponsorURL != nil {
+            // The button only exists when a real destination is configured.
+            let sponsor = linkButton(title: L("about.sponsor"), action: #selector(openSponsor))
+            linkViews.append(sponsor)
+            if sponsorAlternateURL != nil {
+                linkViews.append(linkButton(title: L("about.sponsor.alternate"),
+                                            action: #selector(openAlternateSponsor)))
+            }
+            let note = NSTextField(labelWithString: L("about.sponsor.note"))
+            note.textColor = .secondaryLabelColor
+            linkViews.append(note)
+        }
+        let links = NSStackView(views: linkViews)
         links.orientation = .vertical
         links.alignment = .leading
         links.spacing = 8
+        let close = NSButton(title: L("button.ok"), target: self, action: #selector(closeWindow))
+        close.keyEquivalent = "\r"
+
         let root = NSStackView(views: [heading, license, copyright, links, close])
         root.orientation = .vertical
         root.alignment = .leading
@@ -66,6 +81,14 @@ final class AboutWindowController: NSObject {
 
     @objc private func openMacmon() {
         NSWorkspace.shared.open(URL(string: "https://github.com/vladkens/macmon")!)
+    }
+
+    @objc private func openSponsor() {
+        if let sponsorURL { NSWorkspace.shared.open(sponsorURL) }
+    }
+
+    @objc private func openAlternateSponsor() {
+        if let sponsorAlternateURL { NSWorkspace.shared.open(sponsorAlternateURL) }
     }
 
     @objc private func closeWindow() { window.orderOut(nil) }

@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var statusItem: NSStatusItem!
     private var settingsWindow: SettingsWindowController?
     private var aboutWindow: AboutWindowController?
-    private var pollTimer: Timer?
+    private var pollTimer: DispatchSourceTimer?
     private var signalSources: [DispatchSourceSignal] = []
     private var powerOffObserver: NSObjectProtocol?
     private var ruleStatus: Bool?
@@ -19,31 +19,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var terminationApproved = false
     private var lastPresentedWarning: String?
     private var lastCutoffNotice: CutoffReason?
+    private var notificationDelegateInstalled = false
+
+    private static let emptyCup: NSImage? = {
+        let image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: L("app.name"))
+        image?.isTemplate = true
+        return image
+    }()
+    private static let filledCup: NSImage? = {
+        let image = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: L("app.name"))
+        image?.isTemplate = true
+        return image
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.registerDefaults()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = menu
         menu.delegate = self
-        UNUserNotificationCenter.current().delegate = self
         installTerminationSignalHandlers()
         installPowerOffObserver()
-        refreshRuleStatus()
+        // The rule check spawns `stat` and `visudo`. It is only needed to label a
+        // menu item, so it runs when the menu is first opened rather than at
+        // launch; launch now only spends the one `pmset -g` read that bootstrap
+        // requires.
         controller.bootstrap { [weak self] outcome in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.refreshMenu()
+                self.updateStatusItem()
                 if outcome == .staleMarker, !self.didAskAboutStaleMarker {
                     self.didAskAboutStaleMarker = true
                     self.askAboutStaleMarker()
                 }
             }
         }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(Settings.current.sampleIntervalSeconds),
-                                        repeats: true) { [weak self] _ in
-            self?.sampleNow()
-        }
+        startPollTimer(interval: TimeInterval(Settings.current.sampleIntervalSeconds))
         refreshMenu()
+        logStartupMetrics()
+    }
+
+    /// A dispatch timer with leeway lets the kernel coalesce this wakeup with
+    /// other system activity; a run-loop timer wakes the main thread precisely
+    /// on schedule. Main-queue state (menu, notices) still runs on main.
+    private func startPollTimer(interval: TimeInterval) {
+        pollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(5))
+        timer.setEventHandler { [weak self] in self?.sampleNow() }
+        timer.resume()
+        pollTimer = timer
+    }
+
+    /// Opt-in startup probe: set HG_STARTUP_METRICS=1 in the app's environment to
+    /// print the wall-clock time from process launch to the first ready menu.
+    private func logStartupMetrics() {
+        guard ProcessInfo.processInfo.environment["HG_STARTUP_METRICS"] != nil else { return }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        if let started = OwnershipStore.processStartTime(pid: pid) {
+            let elapsed = Date().timeIntervalSince1970 - started
+            let line = Data("hg process launch to menu ready: \(String(format: "%.3f", elapsed))s\n".utf8)
+            FileHandle.standardError.write(line)
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -62,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        pollTimer?.invalidate()
+        pollTimer?.cancel()
         if let powerOffObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver)
         }
@@ -74,7 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        refreshMenu()
+        refreshRuleStatusIfNeeded()
+        rebuildMenu()
     }
 
     private func sampleNow() {
@@ -85,7 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 self.sampleInFlight = false
                 self.handleSampleResult(decision)
-                self.refreshMenu()
+                // Only the status-bar glyph and tooltip change on a sample; the
+                // menu body is rebuilt when the menu opens.
+                self.updateStatusItem()
             }
         }
     }
@@ -181,6 +220,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         aboutWindow?.show()
     }
 
+    @objc private func openSponsor() {
+        if let url = SponsorLink.destination { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func openAlternateSponsor() {
+        if let url = SponsorLink.alternateDestination { NSWorkspace.shared.open(url) }
+    }
+
     @objc private func installPasswordlessRule() {
         guard let rule = SudoersInstaller.rule(username: NSUserName()) else {
             deliverWarning(L("error.ruleValidation"), showDialog: true)
@@ -205,19 +252,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 case .failed(let message):
                     self.deliverWarning(message, showDialog: true)
                 }
-                self.refreshRuleStatus()
+                self.invalidateRuleStatus()
+                self.refreshRuleStatusIfNeeded()
                 self.refreshMenu()
             }
         }
     }
 
-    private func refreshRuleStatus() {
+    /// The sudoers check spawns `stat` and `visudo`. Those are only needed to
+    /// relabel a menu item, so they run when the menu opens and are then cached
+    /// until an explicit invalidate (after an install, or at launch).
+    private func refreshRuleStatusIfNeeded() {
+        guard ruleStatus == nil else { return }
         SudoersInstaller.isInstalled(username: NSUserName()) { [weak self] installed in
             DispatchQueue.main.async {
-                self?.ruleStatus = installed
-                self?.refreshMenu()
+                guard let self else { return }
+                self.ruleStatus = installed
+                self.rebuildMenu()
             }
         }
+    }
+
+    private func invalidateRuleStatus() {
+        ruleStatus = nil
     }
 
     private func restartTimerOrWarn() {
@@ -299,7 +356,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refreshMenu()
     }
 
+    /// `UNUserNotificationCenter.current()` opens an XPC connection to
+    /// usernotificationsd the first time it is touched. Deferring it keeps that
+    /// connection (and its threads) out of launch for the common case where
+    /// nothing ever needs to notify.
+    private func installNotificationDelegateIfNeeded() {
+        guard !notificationDelegateInstalled else { return }
+        notificationDelegateInstalled = true
+        UNUserNotificationCenter.current().delegate = self
+    }
+
     private func deliverNotice(_ title: String, body: String) {
+        installNotificationDelegateIfNeeded()
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             let enqueue = {
@@ -346,15 +414,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         alert.runModal()
     }
 
-    private func refreshMenu() {
+    /// Cheap per-sample update: the status-bar glyph, badge, and tooltip.
+    /// Symbol images are looked up once; `NSImage(systemSymbolName:)` is not
+    /// free and a sample runs every few seconds.
+    private func updateStatusItem() {
         guard statusItem != nil else { return }
         let state = controller.status()
         let owned = controller.ownsSleepDisabled
-        let symbolName = state.reading.sleepDisabled ? "cup.and.saucer.fill" : "cup.and.saucer"
         if let button = statusItem.button {
-            let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: L("app.name"))
-            image?.isTemplate = true
-            button.image = image
+            button.image = state.reading.sleepDisabled ? Self.filledCup : Self.emptyCup
             switch state.alertLevel {
             case .normal: button.title = ""
             case .yellow: button.title = " 🟡"
@@ -362,6 +430,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             button.toolTip = statusTitle(state: state, owned: owned)
         }
+    }
+
+    private func refreshMenu() {
+        updateStatusItem()
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        guard statusItem != nil else { return }
+        let state = controller.status()
+        let owned = controller.ownsSleepDisabled
 
         menu.removeAllItems()
         menu.addItem(disabledItem(statusTitle(state: state, owned: owned)))
@@ -428,6 +507,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         menu.addItem(about)
+        if SponsorLink.destination != nil {
+            let sponsor = NSMenuItem(title: L("menu.sponsor"), action: #selector(openSponsor), keyEquivalent: "")
+            sponsor.target = self
+            menu.addItem(sponsor)
+            if let alternate = SponsorLink.alternateDestination {
+                let second = NSMenuItem(title: L("menu.sponsor.alternate"),
+                                        action: #selector(openAlternateSponsor), keyEquivalent: "")
+                second.target = self
+                second.toolTip = alternate.absoluteString
+                menu.addItem(second)
+            }
+        }
         menu.addItem(.separator())
         let quit = NSMenuItem(title: L("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp

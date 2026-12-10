@@ -16,6 +16,8 @@ public enum SelfTest {
         testEscaping()
         testSudoersGeneration()
         testSafetyPolicy()
+        testSponsorLinkRules()
+        testMacmonTemperatureParsing()
         testOwnershipStartTimeValidation()
         testOwnershipAndRestore()
         testAllRestoreTriggers()
@@ -431,6 +433,58 @@ public enum SelfTest {
         check(backend.setCalls.contains(where: { $0.enabled == false }) == true, "turn-off now should ask the backend")
 
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    // MARK: - Sponsor link rules
+
+    /// The sponsor entry must exist only when a real destination is configured,
+    /// and must never open a scheme other than http/https.
+    private static func testSponsorLinkRules() {
+        check(SponsorLink.resolvedDestination(rawValue: "https://example.com/sponsor")?
+              .absoluteString == "https://example.com/sponsor",
+              "a plain https sponsor URL should be accepted")
+        check(SponsorLink.resolvedDestination(rawValue: "example.com/sponsor")?
+              .absoluteString == "https://example.com/sponsor",
+              "a scheme-less sponsor URL should be completed with https")
+        check(SponsorLink.resolvedDestination(rawValue: "http://example.com") != nil,
+              "http is still an allowed sponsor scheme")
+
+        for missing in ["", "   ", nil] {
+            check(SponsorLink.resolvedDestination(rawValue: missing) == nil,
+                    "empty or missing sponsor value must hide the entry")
+        }
+        check(SponsorLink.resolvedDestination(rawValue: "SPONSOR_URL_TBD") == nil,
+              "the SPONSOR_URL_TBD placeholder must hide the sponsor entry")
+        check(SponsorLink.resolvedDestination(rawValue: "https://example.com/SPONSOR_URL_TBD") == nil,
+              "a URL containing the placeholder must not open")
+        check(SponsorLink.resolvedDestination(rawValue: "javascript:alert(1)") == nil,
+              "javascript: must not be openable as a sponsor link")
+        check(SponsorLink.resolvedDestination(rawValue: "file:///etc/passwd") == nil,
+              "file: must not be openable as a sponsor link")
+        check(SponsorLink.resolvedDestination(rawValue: "mailto:someone@example.com") == nil,
+              "mailto: must not be openable as a sponsor link")
+        check(SponsorLink.resolvedDestination(rawValue: "not a url with spaces") == nil,
+              "a malformed sponsor URL must be rejected")
+
+        // Menu and About keys stay in step for both languages.
+        check(!L("menu.sponsor").isEmpty && !L("about.sponsor").isEmpty,
+              "sponsor menu and About labels must be localized")
+    }
+
+    private static func testMacmonTemperatureParsing() {
+        check(MacmonTemperature.parseTemperature("{\"temp\":{\"cpu_temp_avg\":42.5}}")! == 42.5,
+              "macmon temperature should parse from the temp object")
+        check(MacmonTemperature.parseTemperature("{\"temp\":{}}") == nil,
+              "a macmon line without cpu_temp_avg must be unavailable, not zero")
+        check(MacmonTemperature.parseTemperature("not json") == nil,
+              "a malformed macmon line must be unavailable")
+        // Intel builds resolve nil by construction; Apple Silicon resolves a
+        // bundled or Homebrew macmon when one is present.
+        #if arch(arm64)
+        _ = MacmonTemperature.path()
+        #else
+        check(MacmonTemperature.path() == nil, "Intel builds must not resolve a macmon path")
+        #endif
     }
 
     private static func waitFor<T>(_ block: (@escaping (T) -> Void) -> Void) -> T {
