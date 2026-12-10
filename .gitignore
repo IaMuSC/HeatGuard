@@ -4,3 +4,4 @@ dist.partial-*/
 .DS_Store
 measure/
 scripts/launch-time
+dist.*/
