@@ -27,6 +27,24 @@
 
 CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入包袋前請先關閉睡眠停用並確認 Mac 已睡眠；持續運作可能造成過熱與電池耗盡。自動截止無法代替實際監看。
 
+## 自動開啟與關閉（指定程式執行時）
+
+在「設定…」中勾選要監看的項目。任一項目執行中時，合蓋不睡會自動開啟；全部結束並超過寬限期（預設 2 分鐘，可選 1、2、5、10 分鐘）後自動關閉。只有 HeatGuard 自己開啟的工作階段會被自動關閉；手動開關會把控制權交還給使用者。安全截止永遠優先。
+
+| 類別 | 項目 | 偵測方式 |
+| --- | --- | --- |
+| AI 命令列工具（預設勾選） | claude、codex、gemini、aider、cursor-agent、ollama | 每 20 秒讀取一次程序清單（`ps`），比對執行檔名稱，以及 `node`／`bun`／`python` 所啟動的腳本名稱 |
+| GUI App（預設勾選） | Cursor、Antigravity、Windsurf | NSWorkspace 的啟動／結束通知，不做輪詢 |
+| VS Code（預設不勾選） | `com.microsoft.VSCode` | 同上 |
+| 自訂 | 逗號分隔；`app:名稱` 指 GUI App，其餘為命令列程序名稱 | 依上述方式 |
+
+- 自動開啟仍使用一般的管理員授權對話框（可用 Touch ID 完成，見常見問題）。同一次程式執行中只詢問一次，取消後要等程式重新開始才會再問。
+- 嚴重熱狀態，或拔除電源／低電量截止會立即觸發時，不會自動開啟，並會通知原因。
+- 自動關閉不會跳出密碼視窗（與安全截止相同），需要已安裝的免密碼規則；沒有規則時會顯示警告並於之後的取樣重試。
+- 命令列工具以程序名稱比對。若某工具的執行檔名稱與上表不同（例如以版本號當名稱），請在自訂欄位加入實際名稱。各工具的實際程序名稱尚未在本機逐一實測。
+- 通知：自動開啟、自動關閉、安全截止與計時結束都會說明原因，可在設定中關閉；錯誤與警告仍會顯示。
+- 關閉「指定程式執行時自動開啟」後，目前的工作階段不會再被自動關閉。
+
 ## 安裝 ZIP 或 DMG
 
 1. 從下載的 DMG 開啟 `HeatGuard.app`，將 app 拖到 `Applications`；ZIP 則解壓縮後將 app 拖到 `Applications`。
@@ -35,6 +53,14 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 4. 在選單列按「開啟合蓋不睡」並完成管理員授權。安裝免密碼自動關閉規則是選用步驟，只有使用者點選並確認後才會執行。
 
 目前預設是 ad-hoc 簽章，未公證；Gatekeeper 提示是預期行為。正式 Developer ID 簽章與 Apple 公證需由發行者自行設定。
+
+### Homebrew（自架 tap，尚未建立）
+
+```bash
+brew install --cask IaMuSC/tap/heatguard
+```
+
+此指令需要先建立 tap 倉庫 `IaMuSC/homebrew-tap`，並放入 `Casks/heatguard.rb`（本專案的 `Casks/heatguard.rb` 是範本；`release.sh` 會另外產生已填入 SHA-256 的 `dist/heatguard.rb`）。官方 homebrew-cask 不接受未公證、ad-hoc 簽章的 app，所以這個安裝方式只適用於自架 tap。tap 建立前請使用 ZIP 或 DMG。
 
 ## 從原始碼建置
 
@@ -54,14 +80,17 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 
 ## 贊助
 
-HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，不會解鎖任何東西。選單列的「贊助」項目與關於視窗中的按鈕會用預設瀏覽器開啟贊助連結。
+HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，不會解鎖任何東西。選單列的「贊助」項目與關於視窗中的按鈕會用預設瀏覽器開啟贊助頁面，分兩個入口：
 
-連結來源是 app bundle 內 `Info.plist` 的 `HGSponsorURL`（可另用 `HGSponsorAlternateURL` 放第二個，例如「定期贊助」）。目前兩個值都還是 `SPONSOR_URL_TBD` 佔位值：只要值為空、缺失或仍是佔位值，選單項目與按鈕就會隱藏；只有 `http`/`https` 網址會被開啟。`Mu` 尚未選擇平台，請勿自行填入未確認的帳號網址。
+- **Ko-fi**（國際）：Info.plist 的 `HGSponsorURLKofi`
+- **歐付寶**（台灣實況主收款頁）：Info.plist 的 `HGSponsorURLLocal`
 
-選擇平台後需要改動兩處，讓它們保持一致：
+目前兩個值都還是 `SPONSOR_URL_TBD` 佔位值，因此兩個項目都隱藏。值為空或仍是佔位值時會隱藏；只有 `http`/`https` 網址會被開啟。舊版的 `HGSponsorURL`／`HGSponsorAlternateURL` 只在新的鍵完全不存在時作為備援。尚未選定帳號時，請勿自行填入未確認的網址。
 
-1. `Info.plist`：把 `HGSponsorURL`（與需要時的 `HGSponsorAlternateURL`）換成真實的 `https://` 網址。
-2. `.github/FUNDING.yml`：取消註解對應的平台項目並填上帳號。
+選擇帳號後需要改動兩處，讓它們保持一致：
+
+1. `Info.plist`：把 `HGSponsorURLKofi`／`HGSponsorURLLocal` 換成真實的 `https://` 網址。
+2. `.github/FUNDING.yml`：Ko-fi 取消註解 `ko_fi:` 並填入帳號；歐付寶沒有內建的 FUNDING 欄位，可放在 `custom:`。
 
 ## 常見問題
 
@@ -72,6 +101,8 @@ HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，�
 **為什麼溫度顯示無法取得？** 溫度需要 Apple Silicon 與可執行的 `macmon`；CPU、電池與熱狀態仍會使用原生資料來源。
 
 **如何移除？** 先在選單關閉合蓋不睡，並取消登入時自動啟動，再將 `HeatGuard.app` 移到垃圾桶。若曾自行安裝選用的 sudoers 規則，請以管理員方式移除 `/etc/sudoers.d/heatguard-off`；移除 app 不會自動刪除該系統規則。
+
+**能用 Touch ID 授權嗎？** 開啟與手動關閉時的管理員授權由 macOS 授權對話框處理（app 以 `osascript … with administrator privileges` 呼叫）。在具備 Touch ID 的 Mac 上，該對話框通常會提供 Touch ID 選項。這一點尚未在開發機上實際驗證，因為無法在不跳出對話框的情況下測試；請以實際使用為準。HeatGuard 不安裝特權 helper，也不會修改 `/etc`。若想讓終端機的 `sudo` 也使用 Touch ID，可在 macOS 14 以上由使用者自行於 `/etc/pam.d/sudo_local` 加入 `auth       sufficient     pam_tid.so`；這會修改系統設定、需要管理員權限，刪除該行即可還原。
 
 ## 參考資料
 
@@ -112,6 +143,24 @@ HeatGuard is a macOS 13+ menu-bar app. After the user explicitly enables it, the
 
 These cutoffs cannot predict hardware temperature or guarantee protection. Disable sleep prevention and confirm the Mac is asleep before placing a closed Mac in a bag. Continued operation can cause heat and battery drain; automatic cutoffs do not replace monitoring.
 
+## Automatic on/off for watched apps and tools
+
+Select items in **Settings…**. While any selected app or tool is running, HeatGuard turns on automatically. After all of them have exited for the grace period (2 minutes by default; 1, 2, 5, or 10 minutes can be chosen), it turns off. Only a session HeatGuard started itself is turned off automatically; a manual change hands control back to you. Safety cutoffs always take priority.
+
+| Group | Items | Detection |
+| --- | --- | --- |
+| AI command-line tools (checked by default) | claude, codex, gemini, aider, cursor-agent, ollama | Reads the process list (`ps`) every 20 seconds and matches the executable name, and the script name when launched by `node`, `bun`, or `python` |
+| GUI apps (checked by default) | Cursor, Antigravity, Windsurf | NSWorkspace launch/terminate notifications; no polling |
+| VS Code (unchecked by default) | `com.microsoft.VSCode` | Same as above |
+| Custom | Comma-separated; `app:Name` for a GUI app, anything else is a command-line process name | As above |
+
+- Automatic turn-on uses the normal administrator prompt (Touch ID can answer it; see the FAQ). It asks once per run of the watched items; after a cancel it waits until the watched item starts again.
+- Under serious thermal pressure, or when a battery or unplug cutoff would fire at once, HeatGuard does not turn on automatically and says why.
+- Automatic turn-off never opens a password prompt (same as the safety cutoffs). It needs the passwordless rule; without it, HeatGuard warns and retries at later checks.
+- Command-line tools are matched by process name. If a tool's executable has a different name (for example a version number), add the real name under Custom. The process names above have not been individually verified on a live machine.
+- Notifications: automatic on/off, safety cutoffs, and the timer all state their reason. They can be turned off in Settings; errors and warnings are always shown.
+- Turning off "Turn on automatically while a selected app or tool runs" stops watching; the current session is no longer turned off automatically.
+
 ## Install from ZIP or DMG
 
 1. Open the DMG and drag `HeatGuard.app` to `Applications`; or unzip the ZIP and drag the app to `Applications`.
@@ -120,6 +169,14 @@ These cutoffs cannot predict hardware temperature or guarantee protection. Disab
 4. Choose **Enable lid-close sleep prevention** from the menu bar and authorize the administrator prompt. Installing the optional passwordless rule is separate and only runs after the user clicks and confirms it.
 
 The default build is ad-hoc signed and not notarized, so a Gatekeeper warning is expected. Developer ID signing and Apple notarization must be configured by the publisher.
+
+### Homebrew (own tap, not yet created)
+
+```bash
+brew install --cask IaMuSC/tap/heatguard
+```
+
+This requires the tap repository `IaMuSC/homebrew-tap` with `Casks/heatguard.rb` in it. The `Casks/heatguard.rb` in this project is the template; `release.sh` also writes `dist/heatguard.rb` with the SHA-256 filled in. The official homebrew-cask does not accept unnotarized, ad-hoc signed apps, so this route is for your own tap only. Until the tap exists, use the ZIP or DMG.
 
 ## Build from source
 
@@ -135,14 +192,17 @@ Requires Xcode Command Line Tools, Swift, `lipo`, `codesign`, `python3`, and the
 
 ## Sponsors
 
-HeatGuard stays free and no feature is gated: sponsoring is entirely optional and unlocks nothing. The "Sponsor" status-menu item and the button in the About window open a sponsor page in the default browser.
+HeatGuard stays free and no feature is gated: sponsoring is entirely optional and unlocks nothing. The status-menu sponsor items and the About-window buttons open a sponsor page in the default browser, in two entries:
 
-The destination comes from the app bundle's Info.plist key `HGSponsorURL` (`HGSponsorAlternateURL` optionally holds a second destination, for example recurring support). Both values are currently the placeholder `SPONSOR_URL_TBD`, so both entries stay hidden today. A missing, empty, or placeholder value hides the entry, and only `http`/`https` URLs can ever be opened.
+- **Ko-fi** (international): Info.plist key `HGSponsorURLKofi`
+- **歐付寶 / O'Pay** (Taiwan streamer page): Info.plist key `HGSponsorURLLocal`
 
-Once a platform is chosen, update both places so they stay consistent:
+Both values are currently the placeholder `SPONSOR_URL_TBD`, so both entries stay hidden. A missing, empty, or placeholder value hides the entry, and only `http`/`https` URLs can ever be opened. The pre-1.1.0 keys `HGSponsorURL` and `HGSponsorAlternateURL` are read only as fallbacks when the new keys are absent. Do not fill in an account URL that has not been confirmed.
 
-1. `Info.plist`: replace `HGSponsorURL` (and `HGSponsorAlternateURL` when used) with a real `https://` URL.
-2. `.github/FUNDING.yml`: uncomment the matching platform entry and fill in the account.
+Once accounts are chosen, update both places so they stay consistent:
+
+1. `Info.plist`: replace `HGSponsorURLKofi` / `HGSponsorURLLocal` with real `https://` URLs.
+2. `.github/FUNDING.yml`: uncomment `ko_fi:` and fill in the username for Ko-fi. 歐付寶 has no built-in FUNDING key, so list it under `custom:`.
 
 ## FAQ
 
@@ -153,6 +213,8 @@ Once a platform is chosen, update both places so they stay consistent:
 **Why is temperature unavailable?** Temperature requires Apple Silicon and an executable `macmon`. CPU, battery, and thermal-state readings still use native sources.
 
 **How do I uninstall?** Turn off sleep prevention, disable launch at login, then move `HeatGuard.app` to Trash. If you installed the optional sudoers rule, remove `/etc/sudoers.d/heatguard-off` as an administrator; deleting the app does not remove that system rule.
+
+**Can I authorize with Touch ID?** The administrator prompt for turning sleep prevention on or off is shown by macOS's authorization dialog (the app calls `osascript … with administrator privileges`). On a Mac with Touch ID, that dialog usually offers Touch ID. This has not been verified on the development Mac, because the dialog cannot be triggered without showing it; confirm it in practice. HeatGuard installs no privileged helper and does not modify `/etc`. To use Touch ID for Terminal `sudo` as well, you can add `auth       sufficient     pam_tid.so` to `/etc/pam.d/sudo_local` yourself on macOS 14 or later. That changes system configuration and needs administrator rights; removing the line reverts it.
 
 ## References
 

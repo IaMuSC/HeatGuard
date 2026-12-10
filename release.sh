@@ -31,7 +31,9 @@ if [[ -n "${NOTARY_PROFILE:-}" && -z "${SIGN_IDENTITY:-}" ]]; then
   echo "NOTARY_PROFILE requires SIGN_IDENTITY" >&2
   exit 2
 fi
-if [[ -e "$ZIP_PATH" || -e "$DMG_PATH" || -e dist/SHA256SUMS.txt ]]; then
+CASK_TEMPLATE="Casks/heatguard.rb"
+CASK_OUT="dist/heatguard.rb"
+if [[ -e "$ZIP_PATH" || -e "$DMG_PATH" || -e dist/SHA256SUMS.txt || -e "$CASK_OUT" ]]; then
   echo "Refusing to overwrite existing release files in dist/" >&2
   exit 2
 fi
@@ -69,4 +71,19 @@ mv -n "$DMG_TEMP" "$DMG_PATH"
 mv -n "$STAGE/SHA256SUMS.txt" dist/SHA256SUMS.txt
 echo "created: $ZIP_PATH"
 echo "created: $DMG_PATH"
+
+# Fill the cask template with the ZIP checksum. The template is never modified.
+if [[ -f "$CASK_TEMPLATE" ]]; then
+  ZIP_SHA="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
+  if [[ ! "$ZIP_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Could not compute a SHA-256 for $ZIP_PATH" >&2
+    exit 2
+  fi
+  CASK_STAGE="$(mktemp "$PWD/build/cask.XXXXXXXX")"
+  sed -e "s/version \"[^\"]*\"/version \"${VERSION}\"/" \
+      -e "s/REPLACE_WITH_SHA256_FROM_RELEASE_SH/${ZIP_SHA}/" "$CASK_TEMPLATE" > "$CASK_STAGE"
+  ruby -c "$CASK_STAGE" >/dev/null
+  mv -n "$CASK_STAGE" "$CASK_OUT"
+  echo "created: $CASK_OUT"
+fi
 echo "created: dist/SHA256SUMS.txt"

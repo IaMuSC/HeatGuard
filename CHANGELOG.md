@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## [1.1.0] - 2026-12-10
+
+### Added
+
+- Automatic on/off while chosen apps or tools run. Presets: AI command-line tools (claude, codex, gemini, aider, cursor-agent, ollama), GUI apps (Cursor, Antigravity, Windsurf), and VS Code (off by default). Custom entries are supported. HeatGuard turns sleep prevention off automatically only for a session it started, after a grace period (default 2 minutes, configurable).
+- Notifications for automatic on/off, safety cutoffs, and the timer, each with its reason. A Settings switch turns event notices off; errors and warnings always show.
+- Two sponsor destinations: Ko-fi (`HGSponsorURLKofi`) and 歐付寶 (`HGSponsorURLLocal`), each with its own menu item and About button.
+- Homebrew cask template in `Casks/heatguard.rb` for an own tap. `release.sh` writes `dist/heatguard.rb` with the SHA-256 filled in. Official homebrew-cask is not used because it does not accept unnotarized apps.
+- Self-tests for the automatic on/off rules and CLI process matching.
+
+### Changed
+
+- Sponsor keys: `HGSponsorURL` and `HGSponsorAlternateURL` are read only as fallbacks when the new keys are absent.
+- The administrator prompt for enabling is unchanged and can be answered with Touch ID on Macs that offer it in the macOS dialog. This was not verified on the development Mac. See the README FAQ for the limits.
+
 ## [1.0.1] - 2026-12-10
 
 ### Added
