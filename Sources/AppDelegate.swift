@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var lastPresentedWarning: String?
     private var lastCutoffNotice: CutoffReason?
     private var notificationDelegateInstalled = false
+    private var menuIsOpen = false
 
     private static let emptyCup: NSImage? = {
         let image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: L("app.name"))
@@ -110,8 +111,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        menuIsOpen = true
         refreshRuleStatusIfNeeded()
         rebuildMenu()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
     }
 
     private func sampleNow() {
@@ -122,8 +128,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 self.sampleInFlight = false
                 self.handleSampleResult(decision)
-                // Only the status-bar glyph and tooltip change on a sample; the
-                // menu body is rebuilt when the menu opens.
+                // While the menu is closed only the status-bar glyph and
+                // tooltip need updating. While it is open the countdown and
+                // readings stay live, as they did before.
+                if self.menuIsOpen {
+                    self.rebuildMenu()
+                }
                 self.updateStatusItem()
             }
         }
