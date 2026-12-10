@@ -36,16 +36,6 @@ public struct AppSettings: Equatable {
 
     public init() {}
 
-    public var batteryCutoff: Int {
-        get { batteryCutoffPercent }
-        set { batteryCutoffPercent = newValue }
-    }
-
-    public var turnOffOnUnplug: Bool {
-        get { turnOffWhenUnplugged }
-        set { turnOffWhenUnplugged = newValue }
-    }
-
     public var isValid: Bool {
         (1...100).contains(yellowCPU)
             && (1...100).contains(redCPU)

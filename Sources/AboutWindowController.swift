@@ -22,17 +22,20 @@ final class AboutWindowController: NSObject {
         let heading = NSTextField(labelWithString: "\(L("app.name")) · \(version) (\(build))")
         heading.font = .boldSystemFont(ofSize: 16)
         let license = NSTextField(labelWithString: L("about.license"))
+        let copyright = NSTextField(labelWithString: L("about.authors"))
         let project = linkButton(title: L("about.project"), action: #selector(openProject))
         project.isEnabled = projectURL != nil
+        let projectDescription = NSTextField(labelWithString: projectURL == nil ? L("about.projectDescription") : "")
+        projectDescription.textColor = .secondaryLabelColor
         let macmon = linkButton(title: L("about.macmon"), action: #selector(openMacmon))
-        let close = NSButton(title: L("about.close"), target: self, action: #selector(closeWindow))
+        let close = NSButton(title: L("button.ok"), target: self, action: #selector(closeWindow))
         close.keyEquivalent = "\r"
 
-        let links = NSStackView(views: [project, macmon])
+        let links = NSStackView(views: [project, projectDescription, macmon])
         links.orientation = .vertical
         links.alignment = .leading
         links.spacing = 8
-        let root = NSStackView(views: [heading, license, links, close])
+        let root = NSStackView(views: [heading, license, copyright, links, close])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 18

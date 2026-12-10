@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The app intentionally avoids launching through a storyboard or `.strings`
 /// asset catalog while still supporting Traditional Chinese and English.
-public enum L {
+public enum LocalizationTable {
     private static var preferredLanguage: String {
         let preferred = Locale.preferredLanguages.first ?? "en"
         return preferred.lowercased()
@@ -86,10 +86,12 @@ public enum L {
         "notice.ruleInstalled": "免密碼關閉權限已安裝",
         "notice.ruleMissing": "尚未安裝免密碼關閉權限",
         "error.enabledByOther": "目前由其他程式合蓋不睡，請先手動關閉或採用目前狀態。",
+        "error.otherInstance": "另一個合蓋不睡程序仍持有擁有權記錄，請先結束該程序。",
         "error.ruleValidation": "sudoers 檔案驗證失敗：%@",
         "error.ruleInstall": "無法安裝免密碼關閉權限：%@",
         "error.ruleUnavailable": "無法取得安裝狀態：%@",
         "error.passwordRuleMissing": "免密碼關閉失敗。請安裝免密碼關閉權限，或手動授權關閉。",
+        "error.timerSave": "無法儲存自動關閉時間：%@",
         "error.cancelled": "已取消",
         "error.readState": "無法讀取電源狀態，請稍後再試。",
         "button.ok": "好",
@@ -101,13 +103,13 @@ public enum L {
         "button.doNothing": "暫時保留",
         "button.open": "開啟",
         "settings.title": "合蓋不睡設定",
-        "settings.cpuYellow": "黃燈：CPU 忙碌度 (%%)",
-        "settings.cpuRed": "紅燈：CPU 忙碌度 (%%)",
+        "settings.cpuYellow": "黃燈：CPU 忙碌度 (%)",
+        "settings.cpuRed": "紅燈：CPU 忙碌度 (%)",
         "settings.tempYellow": "黃燈：CPU 溫度 (°C)",
         "settings.tempRed": "紅燈：CPU 溫度 (°C)",
         "settings.samples": "連續次數（每次檢查）",
         "settings.battery": "啟用低電量切斷",
-        "settings.batteryCutoff": "低電量切斷 (%%)",
+        "settings.batteryCutoff": "低電量切斷 (%)",
         "settings.unplug": "拔除 AC 電源時關閉",
         "settings.autoTimer": "預設自動關閉",
         "settings.invalid": "%@ 必須是 %d–%d 之間的整數",
@@ -118,7 +120,7 @@ public enum L {
         "about.license": "MIT License",
         "about.project": "專案連結",
         "about.projectDescription": "GitHub 專案（尚未公開時請由開發者更新網址）",
-        "about.macmon": "macmon 由 Ricky Chen（MIT）提供",
+        "about.macmon": "macmon 由 vladkens（MIT）提供",
         "about.macmonLink": "macmon GitHub",
         "about.authors": "Copyright © 2026 IaMuS",
         "rule.explain.title": "安裝免密碼關閉權限",
@@ -192,10 +194,12 @@ public enum L {
         "notice.ruleInstalled": "Passwordless rule installed",
         "notice.ruleMissing": "Passwordless rule is not installed",
         "error.enabledByOther": "Sleep is disabled by something else. Turn it off manually or adopt the current state.",
+        "error.otherInstance": "Another HeatGuard process still owns the power-state record. Quit that process first.",
         "error.ruleValidation": "sudoers file validation failed: %@",
         "error.ruleInstall": "Could not install the passwordless rule: %@",
         "error.ruleUnavailable": "Could not read rule status: %@",
         "error.passwordRuleMissing": "Passwordless turn-off failed. Install the passwordless rule or authorize manually.",
+        "error.timerSave": "Could not save the auto-off timer: %@",
         "error.cancelled": "Canceled",
         "error.readState": "Could not read power state. Try again.",
         "button.ok": "OK",
@@ -207,13 +211,13 @@ public enum L {
         "button.doNothing": "Leave for now",
         "button.open": "Open",
         "settings.title": "HeatGuard Settings",
-        "settings.cpuYellow": "Yellow: CPU usage (%%)",
-        "settings.cpuRed": "Red: CPU usage (%%)",
+        "settings.cpuYellow": "Yellow: CPU usage (%)",
+        "settings.cpuRed": "Red: CPU usage (%)",
         "settings.tempYellow": "Yellow: CPU temperature (°C)",
         "settings.tempRed": "Red: CPU temperature (°C)",
         "settings.samples": "Consecutive checks",
         "settings.battery": "Enable low-battery cutoff",
-        "settings.batteryCutoff": "Low-battery cutoff (%%)",
+        "settings.batteryCutoff": "Low-battery cutoff (%)",
         "settings.unplug": "Turn off when AC is removed",
         "settings.autoTimer": "Default auto-off",
         "settings.invalid": "%@ must be an integer between %d and %d",
@@ -224,7 +228,7 @@ public enum L {
         "about.license": "MIT License",
         "about.project": "Project link",
         "about.projectDescription": "GitHub project (developer should update this before a public release)",
-        "about.macmon": "macmon by Ricky Chen (MIT)",
+        "about.macmon": "macmon by vladkens (MIT)",
         "about.macmonLink": "macmon on GitHub",
         "about.authors": "Copyright © 2026 IaMuS",
         "rule.explain.title": "Install passwordless turn-off rule",
@@ -235,6 +239,10 @@ public enum L {
     ]
 
     public static func text(_ key: String, _ arguments: CustomStringConvertible...) -> String {
+        format(key, arguments: arguments)
+    }
+
+    public static func format(_ key: String, arguments: [CustomStringConvertible]) -> String {
         var value = table[key] ?? key
         for argument in arguments {
             if let range = value.range(of: "%@") {
@@ -242,10 +250,6 @@ public enum L {
             }
         }
         return value
-    }
-
-    public static func callAsFunction(_ key: String, _ arguments: CustomStringConvertible...) -> String {
-        text(key, arguments)
     }
 
     private static var table: [String: String] {
@@ -262,5 +266,19 @@ public enum L {
             missing.append(key)
         }
         return missing.sorted()
+    }
+}
+
+public func L(_ key: String, _ arguments: CustomStringConvertible...) -> String {
+    LocalizationTable.format(key, arguments: arguments)
+}
+
+public func LF(_ key: String, _ argument: CustomStringConvertible) -> String {
+    L(key, argument)
+}
+
+public enum AppLanguage {
+    public static var traditionalChinese: Bool {
+        LocalizationTable.currentLanguageName == "zh-Hant"
     }
 }

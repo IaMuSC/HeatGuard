@@ -4,10 +4,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p build/tests
 swiftc -O -swift-version 5 \
+  -module-cache-path build/tests/ModuleCache \
   -o build/tests/HeatGuardTests \
+  Sources/Localization.swift \
   Sources/Settings.swift \
-  Sources/SafetyLogic.swift \
-  Sources/PowerControl.swift \
-  Sources/SelfTests.swift \
-  Tests/TestMain.swift
+  Sources/PowerModels.swift \
+  Sources/PowerBackend.swift \
+  Sources/ProcessRunner.swift \
+  Sources/OwnershipStore.swift \
+  Sources/ScriptEscaping.swift \
+  Sources/SudoersInstaller.swift \
+  Sources/Sampler.swift \
+  Sources/SafetyPolicy.swift \
+  Sources/PowerController.swift \
+  Sources/Selftest.swift \
+  Tests/TestMain.swift \
+  -framework IOKit
 build/tests/HeatGuardTests

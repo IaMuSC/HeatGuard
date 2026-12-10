@@ -80,6 +80,9 @@ public final class FixedCPUSampler: CPUSampling {
 /// absent source returns nil; nil is not a temperature of zero.
 public enum MacmonTemperature {
     public static func path() -> String? {
+        #if !arch(arm64)
+        return nil
+        #else
         if let bundled = Bundle.main.path(forResource: "macmon", ofType: nil),
            FileManager.default.isExecutableFile(atPath: bundled) {
             return bundled
@@ -90,6 +93,7 @@ public enum MacmonTemperature {
             }
         }
         return nil
+        #endif
     }
 
     public static func sample(completion: @escaping (Double?) -> Void) {

@@ -16,7 +16,7 @@ public enum ThermalSeverity: Int, Comparable {
         case .fair: self = .fair
         case .serious: self = .serious
         case .critical: self = .critical
-        @unknown default: self = .nominal
+        @unknown default: self = .critical
         }
     }
 

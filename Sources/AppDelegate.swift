@@ -1,13 +1,10 @@
 import Cocoa
 import ServiceManagement
+import UserNotifications
 import Darwin
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let backend = OwnershipRealPowerBackend()
-    private let stateStore = FileOwnershipStore()
-    private lazy var ownership = PowerOwnershipManager(backend: backend, store: stateStore)
-    private let worker = DispatchQueue(label: "com.heatguard.worker", qos: .utility)
-    private let sampler = HardwareSampler()
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+    private let controller = PowerController(backend: RealPowerBackend(), store: OwnershipStore())
     private let menu = NSMenu()
     private var statusItem: NSStatusItem!
     private var settingsWindow: SettingsWindowController?
@@ -15,40 +12,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pollTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     private var powerOffObserver: NSObjectProtocol?
-    private var pollInFlight = false
-    private var terminationAttempted = false
+    private var ruleStatus: Bool?
     private var didAskAboutStaleMarker = false
-    private var automaticOffInFlight = false
-    private var sleepDisabled: Bool?
-    private var ownershipAssessment: OwnershipAssessment = .unknown
-    private var lastSample: SafetySample?
-    private var counters = SampleCounters()
-    private var warningReason: SafetyReason?
-    private var timerDeadline: Date? {
-        get { UserDefaults.standard.object(forKey: "timerDeadline") as? Date }
-        set {
-            if let newValue { UserDefaults.standard.set(newValue, forKey: "timerDeadline") }
-            else { UserDefaults.standard.removeObject(forKey: "timerDeadline") }
-        }
-    }
+    private var sampleInFlight = false
+    private var terminationInProgress = false
+    private var terminationApproved = false
+    private var lastPresentedWarning: String?
+    private var lastCutoffNotice: CutoffReason?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Settings.registerDefaults()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        menu.delegate = self
         statusItem.menu = menu
+        menu.delegate = self
+        UNUserNotificationCenter.current().delegate = self
         installTerminationSignalHandlers()
         installPowerOffObserver()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.poll() }
-        poll()
+        refreshRuleStatus()
+        controller.bootstrap { [weak self] outcome in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshMenu()
+                if outcome == .staleMarker, !self.didAskAboutStaleMarker {
+                    self.didAskAboutStaleMarker = true
+                    self.askAboutStaleMarker()
+                }
+            }
+        }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(Settings.current.sampleIntervalSeconds),
+                                        repeats: true) { [weak self] _ in
+            self?.sampleNow()
+        }
+        refreshMenu()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        terminationAttempted = true
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.ownership.restore(for: .quit, allowAdministratorPrompt: true)
+        if terminationApproved { return .terminateNow }
+        guard !terminationInProgress else { return .terminateCancel }
+        terminationInProgress = true
+        controller.restoreIfOwned(for: .quit, allowPrompt: true) { [weak self] result in
             DispatchQueue.main.async {
-                self.reportRestoreResult(result)
+                guard let self else { return }
+                self.reportRestore(result, showDialog: true)
+                self.terminationApproved = true
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
@@ -57,159 +63,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pollTimer?.invalidate()
-        if let powerOffObserver { NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver) }
-        guard !terminationAttempted else { return }
-        // Last-resort asynchronous restore for paths that bypass applicationShouldTerminate.
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.ownership.restore(for: .quit, allowAdministratorPrompt: true)
-            if case .failed(let message) = result {
-                DispatchQueue.main.async { self.deliverLoudWarning(LF("alert.restoreFailed", message as NSString)) }
-            }
+        if let powerOffObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver)
+        }
+        guard !terminationApproved else { return }
+        // Last-resort attempt for termination paths that bypass the normal quit request.
+        controller.restoreIfOwned(for: .applicationWillTerminate, allowPrompt: true) { [weak self] result in
+            DispatchQueue.main.async { self?.reportRestore(result, showDialog: false) }
         }
     }
 
-    func menuWillOpen(_ menu: NSMenu) { rebuildMenu() }
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshMenu()
+    }
 
-    private func poll() {
-        guard !pollInFlight else { return }
-        pollInFlight = true
-        worker.async { [weak self] in
-            guard let self else { return }
-            let state = self.backend.readSleepDisabled()
-            let assessment = self.ownership.assessment(processIsAlive: PowerOwnershipManager.processIsAlive)
-            let sample = state == true ? self.sampler.sample() : nil
-            let ruleStatus = self.backend.passwordlessOffRuleInstalled(for: NSUserName())
+    private func sampleNow() {
+        guard !sampleInFlight else { return }
+        sampleInFlight = true
+        controller.sampleNow { [weak self] decision in
             DispatchQueue.main.async {
-                self.pollInFlight = false
-                self.sleepDisabled = state
-                self.ownershipAssessment = assessment
-                self.lastSample = sample
-                self.ruleStatus = ruleStatus
-                if state != true {
-                    self.counters = SampleCounters()
-                    self.warningReason = nil
-                    if state == false { self.timerDeadline = nil }
-                } else if let sample {
-                    self.evaluate(sample)
-                }
-                self.refreshIcon()
-                if case .stale = assessment, !self.didAskAboutStaleMarker {
-                    self.didAskAboutStaleMarker = true
-                    self.askAboutStaleMarker()
-                }
-                self.rebuildMenu()
+                guard let self else { return }
+                self.sampleInFlight = false
+                self.handleSampleResult(decision)
+                self.refreshMenu()
             }
         }
     }
 
-    private var ruleStatus: Bool?
-
-    private func evaluate(_ sample: SafetySample) {
-        let settings = AppSettings.load()
-        let decision = SafetyEvaluator.evaluate(sample: sample, settings: settings, previous: counters,
-                                                timerDeadline: timerDeadline, now: Date())
-        counters = decision.counters
-        warningReason = decision.warning
-        if let cutoff = decision.cutoff { attemptAutomaticOff(reason: cutoff) }
-    }
-
-    private func attemptAutomaticOff(reason: SafetyReason) {
-        guard !automaticOffInFlight else { return }
-        automaticOffInFlight = true
-        warningReason = reason
-        refreshIcon()
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.ownership.restoreIfOwned(allowAdministratorPrompt: false)
-            DispatchQueue.main.async {
-                self.automaticOffInFlight = false
-                switch result {
-                case .completed:
-                    self.timerDeadline = nil
-                    self.warningReason = nil
-                    self.deliverNotification(title: L("app.name"), body: self.cutoffMessage(reason))
-                    self.poll()
-                case .notOwned:
-                    self.warningReason = reason
-                    self.deliverLoudWarning(L("alert.notOwned"))
-                case .failure(let message):
-                    self.warningReason = reason
-                    self.deliverLoudWarning(LF("alert.autoOffFailed", message as NSString))
-                    self.scheduleAutomaticRetry(reason: reason)
-                case .cancelled:
-                    self.deliverLoudWarning(L("alert.operationCancelled"))
-                    self.scheduleAutomaticRetry(reason: reason)
-                case .alreadyEnabled, .failed:
-                    self.scheduleAutomaticRetry(reason: reason)
-                }
-                self.refreshIcon()
-                self.rebuildMenu()
+    private func handleSampleResult(_ decision: CutoffDecision?) {
+        guard let decision else {
+            let message = L("error.readState")
+            if lastPresentedWarning != message {
+                lastPresentedWarning = message
+                deliverWarning(message, showDialog: false)
             }
-        }
-    }
-
-    private func scheduleAutomaticRetry(reason: SafetyReason) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
-            guard let self, self.sleepDisabled == true else { return }
-            self.attemptAutomaticOff(reason: reason)
-        }
-    }
-
-    private func cutoffMessage(_ reason: SafetyReason) -> String {
-        switch reason {
-        case .cpu: return AppLanguage.traditionalChinese ? "CPU 持續超過安全門檻，已恢復正常睡眠。" : "CPU remained above the safety limit. Normal sleep has been restored."
-        case .temperature: return AppLanguage.traditionalChinese ? "溫度持續超過安全門檻，已恢復正常睡眠。" : "Temperature remained above the safety limit. Normal sleep has been restored."
-        case .thermal: return AppLanguage.traditionalChinese ? "系統熱狀態嚴重，已恢復正常睡眠。" : "System thermal state is serious. Normal sleep has been restored."
-        case .battery: return AppLanguage.traditionalChinese ? "電池電量已達設定門檻，已恢復正常睡眠。" : "Battery reached the configured cutoff. Normal sleep has been restored."
-        case .unplugged: return AppLanguage.traditionalChinese ? "已拔除電源，已恢復正常睡眠。" : "Power was unplugged. Normal sleep has been restored."
-        case .timer: return AppLanguage.traditionalChinese ? "自動關閉時間已到，已恢復正常睡眠。" : "The auto-off timer expired. Normal sleep has been restored."
-        }
-    }
-
-    private func performManualToggle() {
-        let wasOn = sleepDisabled == true
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = wasOn ? self.ownership.manualDisable() : self.ownership.enable()
-            let updatedState = self.backend.readSleepDisabled()
-            let updatedAssessment = self.ownership.assessment(processIsAlive: PowerOwnershipManager.processIsAlive)
-            DispatchQueue.main.async {
-                switch result {
-                case .completed:
-                    if updatedState == true && !wasOn { self.activateTimer(minutes: AppSettings.load().autoOffMinutes) }
-                    if updatedState != true { self.timerDeadline = nil }
-                case .alreadyEnabled: break
-                case .notOwned: break
-                case .cancelled: break
-                case .failed(let message): self.showAlert(LF("alert.operationFailed", message as NSString), style: .warning)
-                }
-                self.sleepDisabled = updatedState
-                self.ownershipAssessment = updatedAssessment
-                self.counters = SampleCounters()
-                self.warningReason = nil
-                self.refreshIcon()
-                self.rebuildMenu()
-            }
-        }
-    }
-
-    private func activateTimer(minutes: Int) {
-        guard let option = AutoOffOption(rawValue: minutes), option != .off else {
-            timerDeadline = nil
             return
         }
-        timerDeadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
+
+        let state = controller.status()
+        if state.warning == nil { lastPresentedWarning = nil }
+        if state.pendingAutoOff, let warning = state.warning {
+            if warning != lastPresentedWarning {
+                lastPresentedWarning = warning
+                deliverWarning(warning, showDialog: true)
+            }
+            return
+        }
+
+        guard let reason = decision.reason, lastCutoffNotice != reason else { return }
+        lastCutoffNotice = reason
+        if !state.reading.sleepDisabled {
+            deliverNotice(L("notice.autoOff"), body: reason.localizedDescription)
+        } else if !state.ownsSleepDisabled {
+            deliverWarning(L("notice.notOwned") + "\n" + L("notice.notOwned.body"), showDialog: false)
+        }
+    }
+
+    @objc private func toggleSleep() {
+        controller.toggle { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    if self.controller.ownsSleepDisabled {
+                        self.restartTimerOrWarn()
+                        self.deliverNotice(L("notice.enabled"), body: "")
+                    } else {
+                        self.deliverNotice(L("notice.disabled"), body: "")
+                    }
+                    self.sampleNow()
+                case .cancelled:
+                    self.showAlert(L("error.cancelled"), style: .informational)
+                case .failed(let message):
+                    self.deliverWarning(message, showDialog: true)
+                }
+                self.refreshMenu()
+            }
+        }
     }
 
     @objc private func selectAutoOff(_ sender: NSMenuItem) {
-        let minutes = sender.tag
-        var settings = AppSettings.load()
-        settings.autoOffMinutes = minutes
-        settings.save()
-        if sleepDisabled == true { activateTimer(minutes: minutes) }
-        else { timerDeadline = nil }
-        rebuildMenu()
+        var settings = Settings.current
+        settings.autoOffMinutes = sender.tag
+        Settings.save(settings)
+        restartTimerOrWarn()
+        refreshMenu()
     }
 
     @objc private func openSettings() {
@@ -217,10 +155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingsWindow = SettingsWindowController()
             settingsWindow?.onSave = { [weak self] settings in
                 guard let self else { return }
-                if self.sleepDisabled == true, self.timerDeadline != nil {
-                    self.activateTimer(minutes: settings.autoOffMinutes)
-                }
-                self.poll()
+                Settings.save(settings)
+                self.restartTimerOrWarn()
+                self.sampleNow()
             }
         }
         settingsWindow?.show()
@@ -228,12 +165,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLogin() {
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
         } catch {
-            showAlert(LF("alert.operationFailed", error.localizedDescription as NSString), style: .warning)
+            deliverWarning(error.localizedDescription, showDialog: true)
         }
-        rebuildMenu()
+        refreshMenu()
     }
 
     @objc private func showAbout() {
@@ -242,48 +182,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func installPasswordlessRule() {
+        guard let rule = SudoersInstaller.rule(username: NSUserName()) else {
+            deliverWarning(L("error.ruleValidation", NSUserName()), showDialog: true)
+            return
+        }
         let alert = NSAlert()
-        alert.messageText = L("confirm.install.title")
-        alert.informativeText = L("confirm.install.body")
+        alert.messageText = L("rule.explain.title")
+        alert.informativeText = L("rule.explain.message", rule)
         alert.alertStyle = .warning
-        alert.addButton(withTitle: L("installRule"))
-        alert.addButton(withTitle: L("cancel"))
+        alert.addButton(withTitle: L("rule.explain.action"))
+        alert.addButton(withTitle: L("button.cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.backend.installPasswordlessOffRule(for: NSUserName())
-            let installed = self.backend.passwordlessOffRuleInstalled(for: NSUserName())
+        SudoersInstaller.install(username: NSUserName()) { [weak self] result in
             DispatchQueue.main.async {
-                self.ruleStatus = installed
+                guard let self else { return }
                 switch result {
-                case .success: self.deliverNotification(title: L("app.name"), body: L("rule.installed"))
-                case .cancelled: self.showAlert(L("alert.operationCancelled"), style: .informational)
-                case .failure(let message): self.showAlert(LF("alert.installFailed", message as NSString), style: .warning)
+                case .succeeded:
+                    self.deliverNotice(L("notice.ruleInstalled"), body: "")
+                case .cancelled:
+                    self.showAlert(L("error.cancelled"), style: .informational)
+                case .failed(let message):
+                    self.deliverWarning(L("error.ruleInstall", message), showDialog: true)
                 }
-                self.rebuildMenu()
+                self.refreshRuleStatus()
+                self.refreshMenu()
             }
         }
     }
 
+    private func refreshRuleStatus() {
+        SudoersInstaller.isInstalled(username: NSUserName()) { [weak self] installed in
+            DispatchQueue.main.async {
+                self?.ruleStatus = installed
+                self?.refreshMenu()
+            }
+        }
+    }
+
+    private func restartTimerOrWarn() {
+        guard !controller.restartAutoOffTimer() else { return }
+        deliverWarning(controller.lastWarning ?? L("error.timerSave", ""), showDialog: true)
+    }
+
     private func askAboutStaleMarker() {
         let alert = NSAlert()
-        alert.messageText = L("confirm.stale.title")
-        alert.informativeText = L("confirm.stale.body")
+        alert.messageText = L("notice.stale")
+        alert.informativeText = L("notice.stale.body")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: L("stale.turnOff"))
-        alert.addButton(withTitle: L("stale.adopt"))
-        let turnOff = alert.runModal() == .alertFirstButtonReturn
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.ownership.resolveStaleMarker(turnOff: turnOff)
-            let state = self.backend.readSleepDisabled()
-            let assessment = self.ownership.assessment(processIsAlive: PowerOwnershipManager.processIsAlive)
+        alert.addButton(withTitle: L("button.turnOffNow"))
+        alert.addButton(withTitle: L("button.keepAdopt"))
+        alert.addButton(withTitle: L("button.doNothing"))
+        let response = alert.runModal()
+        let choice: PowerController.StaleChoice
+        switch response {
+        case .alertFirstButtonReturn: choice = .turnOffNow
+        case .alertSecondButtonReturn: choice = .keepAndAdopt
+        default: choice = .leaveForNow
+        }
+        controller.resolveStaleMarker(choice) { [weak self] result in
             DispatchQueue.main.async {
-                self.sleepDisabled = state
-                self.ownershipAssessment = assessment
-                if case .failed(let message) = result { self.showAlert(LF("alert.staleFailed", message as NSString), style: .warning) }
-                self.poll()
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    if choice == .keepAndAdopt { self.deliverNotice(L("notice.adopted"), body: "") }
+                    self.sampleNow()
+                case .cancelled:
+                    self.showAlert(L("error.cancelled"), style: .informational)
+                case .failed(let message):
+                    self.deliverWarning(message, showDialog: true)
+                }
+                self.refreshMenu()
             }
         }
     }
@@ -291,151 +260,184 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func installTerminationSignalHandlers() {
         for number in [SIGINT, SIGTERM, SIGHUP] {
             signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: DispatchQueue.global(qos: .utility))
-            source.setEventHandler { [weak self] in self?.handleTerminationSignal() }
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .utility))
+            source.setEventHandler { [weak self] in self?.restoreAfterSignal() }
             source.resume()
             signalSources.append(source)
         }
     }
 
-    private func handleTerminationSignal() {
-        guard !terminationAttempted else { return }
-        terminationAttempted = true
-        worker.async { [weak self] in
-            guard let self else { return }
-            let result = self.ownership.restore(for: .signal, allowAdministratorPrompt: true)
+    private func restoreAfterSignal() {
+        controller.restoreIfOwned(for: .signal, allowPrompt: true) { [weak self] result in
             DispatchQueue.main.async {
-                self.reportRestoreResult(result)
+                guard let self else { return }
+                self.reportRestore(result, showDialog: true)
+                self.terminationApproved = true
                 NSApp.terminate(nil)
             }
         }
     }
 
     private func installPowerOffObserver() {
-        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification,
-                                                                             object: nil, queue: nil) { [weak self] _ in
-            guard let self else { return }
-            self.worker.async {
-                let result = self.ownership.restore(for: .logoutOrShutdown, allowAdministratorPrompt: true)
-                DispatchQueue.main.async { self.reportRestoreResult(result) }
+        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.controller.restoreIfOwned(for: .logoutOrShutdown, allowPrompt: true) { [weak self] result in
+                DispatchQueue.main.async { self?.reportRestore(result, showDialog: true) }
             }
         }
     }
 
-    private func reportRestoreResult(_ result: OwnershipOperationResult) {
+    private func reportRestore(_ result: SetResult, showDialog: Bool) {
         switch result {
-        case .failed(let message): deliverLoudWarning(LF("alert.restoreFailed", message as NSString))
-        case .cancelled: deliverLoudWarning(LF("alert.restoreFailed", L("alert.operationCancelled") as NSString))
-        default: break
+        case .failed(let message): deliverWarning(L("warning.restoreFailed") + ": " + message, showDialog: showDialog)
+        case .cancelled: deliverWarning(L("warning.restoreFailed.body"), showDialog: showDialog)
+        case .succeeded: break
         }
-        poll()
+        refreshMenu()
+    }
+
+    private func deliverNotice(_ title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            let enqueue = {
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body
+                content.sound = .default
+                let request = UNNotificationRequest(identifier: UUID().uuidString,
+                                                    content: content,
+                                                    trigger: nil)
+                center.add(request)
+            }
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                enqueue()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted { enqueue() }
+                }
+            case .denied:
+                break
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    private func deliverWarning(_ message: String, showDialog: Bool) {
+        deliverNotice(L("warning.attention"), body: message)
+        if showDialog { showAlert(message, style: .critical) }
     }
 
     private func showAlert(_ message: String, style: NSAlert.Style) {
         let alert = NSAlert()
         alert.messageText = message
         alert.alertStyle = style
-        alert.addButton(withTitle: L("about.close"))
+        alert.addButton(withTitle: L("button.ok"))
         alert.runModal()
     }
 
-    private func deliverNotification(title: String, body: String) {
-        let notification = NSUserNotification()
-        notification.title = title
-        notification.informativeText = body
-        NSUserNotificationCenter.default.deliver(notification)
-    }
-
-    private func deliverLoudWarning(_ message: String) {
-        deliverNotification(title: L("app.name"), body: message)
-        showAlert(message, style: .critical)
-    }
-
-    private func refreshIcon() {
-        guard let button = statusItem?.button else { return }
-        let on = sleepDisabled == true
-        let symbol = NSImage(systemSymbolName: on ? "cup.and.saucer.fill" : "cup.and.saucer",
-                             accessibilityDescription: L("app.name"))
-        symbol?.isTemplate = true
-        button.image = symbol
-        switch warningReason {
-        case .some(.thermal), .some(.temperature), .some(.cpu): button.title = " 🟡"
-        case .some(.battery), .some(.unplugged), .some(.timer): button.title = " 🔴"
-        case .none: button.title = ""
+    private func refreshMenu() {
+        guard statusItem != nil else { return }
+        let state = controller.status()
+        let owned = controller.ownsSleepDisabled
+        let symbolName = state.reading.sleepDisabled ? "cup.and.saucer.fill" : "cup.and.saucer"
+        if let button = statusItem.button {
+            let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: L("app.name"))
+            image?.isTemplate = true
+            button.image = image
+            switch state.alertLevel {
+            case .normal: button.title = ""
+            case .yellow: button.title = " 🟡"
+            case .red: button.title = " 🔴"
+            }
+            button.toolTip = statusTitle(state: state, owned: owned)
         }
-        button.toolTip = statusTitle()
-    }
 
-    private func statusTitle() -> String {
-        switch ownershipAssessment {
-        case .owned: return L("status.owned")
-        case .enabledBySomethingElse, .stale: return L("status.other")
-        case .disabled: return L("status.off")
-        case .unknown: return L("status.unknown")
-        }
-    }
-
-    private func rebuildMenu() {
         menu.removeAllItems()
-        let status = NSMenuItem(title: statusTitle(), action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-
-        if let sample = lastSample, sleepDisabled == true {
-            menu.addItem(disabledItem(sample.batteryPercent.map { "\(L("battery")): \($0)% · \(sample.isOnBattery == true ? L("power.battery") : L("power.ac"))" } ?? "\(L("battery")): —"))
-            menu.addItem(disabledItem(sample.temperatureC.map { "\(L("temperature")): \(String(format: "%.1f", $0))°C" } ?? L("temperature.unavailable")))
-            menu.addItem(disabledItem(sample.cpuPercent.map { "CPU: \($0)%" } ?? L("cpu.unavailable")))
-            menu.addItem(disabledItem("\(AppLanguage.traditionalChinese ? "熱狀態" : "Thermal"): \(thermalTitle(sample.thermal))"))
-        } else if sleepDisabled == true {
-            menu.addItem(disabledItem(L("temperature.unavailable")))
+        menu.addItem(disabledItem(statusTitle(state: state, owned: owned)))
+        if state.reading.sleepDisabled {
+            menu.addItem(.separator())
+            menu.addItem(disabledItem(state.cpuBusy.map { L("menu.monitor.cpu", String(Int($0.rounded()))) }
+                                      ?? L("menu.monitor.cpu", "—")))
+            if let temperature = state.temperatureC {
+                menu.addItem(disabledItem(L("menu.monitor.temp", String(format: "%.1f°C", temperature))))
+            } else {
+                menu.addItem(disabledItem(L("menu.monitor.tempUnavailable")))
+            }
+            menu.addItem(disabledItem(L("menu.monitor.thermal", state.reading.thermal.title)))
+            let powerText: String
+            if let battery = state.reading.batteryPercent {
+                powerText = L("menu.monitor.battery", String(Int(battery.rounded()))) + "% · "
+                    + L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerBattery")
+            } else {
+                powerText = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerUnknown")
+            }
+            menu.addItem(disabledItem(powerText))
+            if let seconds = controller.autoOffRemainingSeconds() {
+                menu.addItem(disabledItem(L("menu.autoTimer.remaining", remainingText(seconds))))
+            } else if !owned {
+                menu.addItem(disabledItem(L("menu.autoTimer.otherOwner")))
+            }
         }
-        if let deadline = timerDeadline {
-            menu.addItem(disabledItem(LF("timer.remaining", remainingText(until: deadline) as NSString)))
+
+        if let warning = state.warning {
+            menu.addItem(disabledItem(warning))
         }
         if let ruleStatus {
-            menu.addItem(disabledItem(L(ruleStatus ? "rule.installed" : "rule.missing")))
-        } else {
-            menu.addItem(disabledItem(L("rule.unknown")))
+            menu.addItem(disabledItem(L(ruleStatus ? "notice.ruleInstalled" : "notice.ruleMissing")))
         }
         menu.addItem(.separator())
-
-        let toggleTitle = sleepDisabled == true
-            ? (ownershipAssessment == .owned ? L("toggle.off") : L("toggle.manualOff"))
-            : L("toggle.on")
-        let toggle = NSMenuItem(title: toggleTitle, action: #selector(performManualToggle), keyEquivalent: "t")
+        let toggle = NSMenuItem(title: L(state.reading.sleepDisabled ? "menu.toggle.disable" : "menu.toggle.enable"),
+                                action: #selector(toggleSleep), keyEquivalent: "t")
         toggle.target = self
         menu.addItem(toggle)
 
-        let timerItem = NSMenuItem(title: L("timer"), action: nil, keyEquivalent: "")
+        let timerItem = NSMenuItem(title: L("menu.autoTimer"), action: nil, keyEquivalent: "")
         let timerMenu = NSMenu()
         for option in AutoOffOption.allCases {
-            let item = NSMenuItem(title: L("timer.\(option.rawValue)"), action: #selector(selectAutoOff(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: option.title, action: #selector(selectAutoOff(_:)), keyEquivalent: "")
             item.target = self
             item.tag = option.rawValue
-            if AppSettings.load().autoOffMinutes == option.rawValue { item.state = .on }
+            if Settings.current.autoOffMinutes == option.rawValue { item.state = .on }
             timerMenu.addItem(item)
         }
         timerItem.submenu = timerMenu
         menu.addItem(timerItem)
-        menu.addItem(.separator())
 
-        let settings = NSMenuItem(title: L("settings"), action: #selector(openSettings), keyEquivalent: ",")
+        let settings = NSMenuItem(title: L("menu.settings"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        let login = NSMenuItem(title: L("login"), action: #selector(toggleLogin), keyEquivalent: "")
+        let login = NSMenuItem(title: L("menu.settings.launch"), action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
-        let about = NSMenuItem(title: L("about"), action: #selector(showAbout), keyEquivalent: "")
+        let rule = NSMenuItem(title: L(ruleStatus == true ? "menu.settings.rule.installed" : "menu.settings.rule"),
+                              action: #selector(installPasswordlessRule), keyEquivalent: "")
+        rule.target = self
+        menu.addItem(rule)
+        let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         menu.addItem(about)
-        let install = NSMenuItem(title: L("installRule"), action: #selector(installPasswordlessRule), keyEquivalent: "")
-        install.target = self
-        menu.addItem(install)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: L("quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: L("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
+    }
+
+    private func statusTitle(state: PowerStatus, owned: Bool) -> String {
+        guard state.available else { return L("menu.status.unavailable") }
+        if !state.reading.sleepDisabled { return L("menu.status.disabled") }
+        return owned ? L("menu.status.enabledOwned") : L("menu.status.enabled")
     }
 
     private func disabledItem(_ title: String) -> NSMenuItem {
@@ -444,18 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    private func thermalTitle(_ level: ThermalLevel) -> String {
-        switch level {
-        case .nominal: return L("thermal.nominal")
-        case .fair: return L("thermal.fair")
-        case .serious: return L("thermal.serious")
-        case .critical: return L("thermal.critical")
-        case .unknown: return L("thermal.unknown")
-        }
-    }
-
-    private func remainingText(until deadline: Date) -> String {
-        let seconds = max(0, Int(deadline.timeIntervalSinceNow))
+    private func remainingText(_ seconds: Int) -> String {
         let hours = seconds / 3600
         let minutes = (seconds % 3600) / 60
         if AppLanguage.traditionalChinese {

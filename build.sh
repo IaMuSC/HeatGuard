@@ -20,8 +20,9 @@ SDK="$(xcrun --sdk macosx --show-sdk-path)"
 SOURCES=(Sources/*.swift)
 for ARCH in arm64 x86_64; do
   swiftc -O -swift-version 5 -target "${ARCH}-apple-macos13.0" -sdk "$SDK" \
+    -module-cache-path "$BUILD_ROOT/module-cache/${ARCH}" \
     -o "$BUILD_ROOT/${ARCH}/HeatGuard" "${SOURCES[@]}" \
-    -framework Cocoa -framework ServiceManagement -framework IOKit
+    -framework Cocoa -framework ServiceManagement -framework IOKit -framework UserNotifications
 done
 
 lipo -create "$BUILD_ROOT/arm64/HeatGuard" "$BUILD_ROOT/x86_64/HeatGuard" \

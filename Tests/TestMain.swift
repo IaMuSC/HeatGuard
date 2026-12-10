@@ -4,6 +4,6 @@ import Darwin
 @main
 struct TestMain {
     static func main() {
-        exit(SelfTestRunner.run() ? 0 : 1)
+        exit(Int32(SelfTest.run()))
     }
 }

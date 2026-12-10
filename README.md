@@ -23,7 +23,7 @@
 | 系統熱狀態 | serious / critical | 立即嘗試恢復睡眠 |
 | 電池截止 | 電池 20% 以下 | 預設啟用，只在使用電池時生效 |
 | 拔除電源截止 | 關閉 | 可在設定中啟用 |
-| 自動關閉計時器 | Off | 選單可設 Off、15 分鐘、30 分鐘、1、2、4 或 8 小時 |
+| 自動關閉計時器 | 2 小時 | 選單可設 Off、15 分鐘、30 分鐘、1、2、4 或 8 小時 |
 
 CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入包袋前請先關閉睡眠停用並確認 Mac 已睡眠；持續運作可能造成過熱與電池耗盡。自動截止無法代替實際監看。
 
@@ -93,7 +93,7 @@ HeatGuard is a macOS 13+ menu-bar app. After the user explicitly enables it, the
 | System thermal state | serious / critical | Immediately try to restore sleep |
 | Battery cutoff | 20% or less | Enabled by default, only on battery |
 | Unplugged cutoff | Off | Optional setting |
-| Auto-off timer | Off | Off, 15/30 minutes, or 1/2/4/8 hours |
+| Auto-off timer | 2 hours | Off, 15/30 minutes, or 1/2/4/8 hours |
 
 These cutoffs cannot predict hardware temperature or guarantee protection. Disable sleep prevention and confirm the Mac is asleep before placing a closed Mac in a bag. Continued operation can cause heat and battery drain; automatic cutoffs do not replace monitoring.
 

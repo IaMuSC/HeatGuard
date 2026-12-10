@@ -4,8 +4,8 @@ final class SettingsWindowController: NSObject {
     let window: NSWindow
     var onSave: ((AppSettings) -> Void)?
     private var fields: [String: NSTextField] = [:]
-    private let batteryEnabled = NSButton(checkboxWithTitle: L("settings.batteryEnabled"), target: nil, action: nil)
-    private let unpluggedEnabled = NSButton(checkboxWithTitle: L("settings.unplugged"), target: nil, action: nil)
+    private let batteryEnabled = NSButton(checkboxWithTitle: L("settings.battery"), target: nil, action: nil)
+    private let unpluggedEnabled = NSButton(checkboxWithTitle: L("settings.unplug"), target: nil, action: nil)
     private let timerPopup = NSPopUpButton()
 
     override init() {
@@ -23,18 +23,18 @@ final class SettingsWindowController: NSObject {
         addNumberRow(grid, key: "yellowTemperature", label: "settings.tempYellow", width: 72)
         addNumberRow(grid, key: "redTemperature", label: "settings.tempRed", width: 72)
         addNumberRow(grid, key: "consecutiveSamples", label: "settings.samples", width: 72)
-        addNumberRow(grid, key: "batteryCutoffPercent", label: "settings.batteryPercent", width: 72)
+        addNumberRow(grid, key: "batteryCutoffPercent", label: "settings.batteryCutoff", width: 72)
         grid.addRow(with: [batteryEnabled, NSView()])
         grid.addRow(with: [unpluggedEnabled, NSView()])
 
         timerPopup.addItems(withTitles: AutoOffOption.allCases.map { L("timer.\($0.rawValue)") })
         for (index, option) in AutoOffOption.allCases.enumerated() { timerPopup.item(at: index)?.tag = option.rawValue }
-        grid.addRow(with: [NSTextField(labelWithString: L("settings.timer")), timerPopup])
+        grid.addRow(with: [NSTextField(labelWithString: L("settings.autoTimer")), timerPopup])
 
-        let save = NSButton(title: L("save"), target: self, action: #selector(saveSettings))
+        let save = NSButton(title: L("button.save"), target: self, action: #selector(saveSettings))
         save.keyEquivalent = "\r"
-        let reset = NSButton(title: L("reset"), target: self, action: #selector(resetDefaults))
-        let cancel = NSButton(title: L("cancel"), target: self, action: #selector(cancel))
+        let reset = NSButton(title: L("button.reset"), target: self, action: #selector(resetDefaults))
+        let cancel = NSButton(title: L("button.cancel"), target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
         let buttons = NSStackView(views: [reset, NSView(), cancel, save])
         buttons.orientation = .horizontal
@@ -106,7 +106,7 @@ final class SettingsWindowController: NSObject {
         let alert = NSAlert()
         alert.messageText = L("settings.invalid")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: L("about.close"))
+        alert.addButton(withTitle: L("button.ok"))
         alert.runModal()
     }
 

@@ -1,5 +1,5 @@
 import Foundation
-import IOKit
+import IOKit.ps
 
 public protocol PowerBackend: AnyObject {
     func readPowerState(completion: @escaping (PowerReading?) -> Void)
@@ -32,7 +32,9 @@ public final class RealPowerBackend: PowerBackend {
         for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("SleepDisabled") {
-                return trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).last == "1"
+                guard let value = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).last,
+                      value == "0" || value == "1" else { return nil }
+                return value == "1"
             }
         }
         return nil
@@ -40,15 +42,13 @@ public final class RealPowerBackend: PowerBackend {
 
     private static func powerSource() -> (batteryPercent: Double?, onAC: Bool) {
         let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as? [CFTypeRef] ?? []
-        var sawBattery = false
+        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
         for source in sources {
-            guard let description = IOPSGetPowerSourceDescription(info, source).takeRetainedValue() as? [String: Any],
+            guard let description = IOPSGetPowerSourceDescription(info, source).takeUnretainedValue() as? [String: Any],
                   let type = description["Type"] as? String,
                   type.contains("Battery") else {
                 continue
             }
-            sawBattery = true
             let state = description[kIOPSPowerSourceStateKey as String] as? String ?? ""
             let onAC = state == (kIOPSACPowerValue as String)
             guard let current = description[kIOPSCurrentCapacityKey as String] as? NSNumber,
@@ -89,7 +89,7 @@ public final class RealPowerBackend: PowerBackend {
 
     private func adminPrompt(enabled: Bool, completion: @escaping (SetResult) -> Void) {
         let command = "/usr/bin/pmset -a disablesleep \(enabled ? "1" : "0")"
-        let script = "do shell script \(ScriptEscaping.quote(command)) with administrator privileges"
+        let script = "do shell script \(ScriptEscaping.quoteAppleScriptString(command)) with administrator privileges"
         ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
             guard let result else {
                 completion(.failed(L("error.readState")))

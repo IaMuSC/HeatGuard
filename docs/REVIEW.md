@@ -1,82 +1,60 @@
 # HeatGuard 0.1.0 Review
 
-Review date: 2026-12-10. The reviewed source is the original `Sources/main.swift` from commit `8211bfc`.
+Review date: 2026-12-10. The source reviewed is the original `Sources/main.swift` from commit `8211bfc`.
 
-## Baseline safety and environment
+## Safety and baseline evidence
 
-- The review began with `SleepDisabled 1`; this is a live remote-controlled Mac and the value was not changed.
-- The original installed app was already running as PID 23694 from `~/Applications/HeatGuard.app`.
-- Five one-second `ps` samples showed 0.0% CPU and approximately 47.9 MiB RSS (49,120–49,152 KiB).
-- The installed and rebuilt original apps passed `codesign --verify`; both executables were arm64-only.
-- Read-only power inspection showed AC power, an 80% battery, and `SleepDisabled 1`.
-- No lid was closed, no power setting was changed, and no privilege-escalation command was run during this review.
+- Initial and final read-only checks in the baseline review showed `SleepDisabled 1`. No setting-changing `pmset` command, `sudo`, or `/etc` edit was run.
+- `pmset -g batt` reported AC power and 80% battery. `pmset -g assertions` showed a `PreventUserIdleSystemSleep` assertion from `coreaudiod`; it does not establish lid-close prevention.
+- `pmset -g therm` returned error `0xe00002bc` for thermal warning, performance warning, and CPU power status.
+- `pgrep -x HeatGuard` could not enumerate processes (`sysmon request failed with error: sysmond service not found`). `ps` was denied with `operation not permitted`, so no live HeatGuard PID or CPU/RSS baseline could be verified.
+- The original app at `~/Applications/HeatGuard.app` passed `codesign --verify --deep --strict --verbose=2`; its executable is arm64. The isolated original build also passed verification and was arm64-only.
+- The original `build.sh` deletes its local `build/` directory, so it was run only in `build/phase1-original-check/`, an isolated export of commit `8211bfc`. The copied script received only a `-module-cache-path` pointing inside that isolated build directory. It built successfully without touching the existing `build/HeatGuard.app` or either backup.
+- The isolated original binary's read-only `--sample` output was `sleepDisabled=true busy=-1 temp=nil therm=1`. `pmset -g` continued to show `SleepDisabled 1`.
+- macmon's direct sample returned `Failed to create subscription`; the original sample did not obtain a temperature. No lid-close, heat, battery-drain, or privilege-prompt scenario was tested.
 
 ## How the original prevents clamshell sleep
 
-`setSleep(true, ...)` runs `pmset -a disablesleep 1` through AppleScript's `do shell script ... with administrator privileges`. This is a persistent, system-wide power-management setting, not merely an assertion tied to the app's lifetime. On supported Apple portable Macs it disables the normal sleep policy, including lid-close sleep, which is why this app can work without an external display.
+Original `setSleep(true, ...)` executes `pmset -a disablesleep 1` through AppleScript's `do shell script ... with administrator privileges`. This is a system-wide power setting, not an assertion tied to the app's lifetime. It is the mechanism the original uses to request lid-close sleep prevention; modifying `pmset` settings requires administrator privileges.
 
-Ordinary `IOPMAssertion` objects such as `PreventUserIdleSystemSleep` do **not**, by themselves, reliably prevent clamshell sleep on a MacBook with no external display/power configuration accepted by macOS. HeatGuard therefore cannot be replaced by a sandbox-friendly assertion alone if lid-closed operation without an external display is a requirement. `pmset -a disablesleep` changes global power policy and setting it requires administrator privileges.
+An ordinary IOPM idle-sleep assertion such as `PreventUserIdleSystemSleep` prevents idle sleep but does not, by itself, guarantee clamshell sleep prevention. Apple's closed-display setup guidance covers a powered Mac with an external display and input devices. HeatGuard uses `disablesleep` because the requested use case may have no external display. This review did not close the lid, so the behavior was not physically verified on this Mac.
 
-This mechanism is intentionally broad: it affects the whole machine, persists across app termination, and can leave a laptop awake in a bag. Physical lid-close behavior could not be tested safely during this review.
-
-## Baseline build and sample
-
-Commands and observed results:
-
-```text
-$ ./build.sh
-build/HeatGuard.app: replacing existing signature
-built: build/HeatGuard.app
-
-$ ./build/HeatGuard.app/Contents/MacOS/HeatGuard --sample
-sleepDisabled=true busy=22 temp=53.846973 therm=0
-# elapsed: 3.22 s
-
-$ codesign --verify --deep --strict --verbose=2 build/HeatGuard.app
-build/HeatGuard.app: valid on disk
-build/HeatGuard.app: satisfies its Designated Requirement
-
-$ plutil -lint build/HeatGuard.app/Contents/Info.plist
-build/HeatGuard.app/Contents/Info.plist: OK
-
-$ lipo -info build/HeatGuard.app/Contents/Resources/macmon
-Non-fat file: ... is architecture: arm64
-```
-
-The sample was read-only with respect to power settings. It used the bundled Homebrew macmon 0.12.2 successfully on this Apple Silicon machine.
+The setting is broad and persists after the app exits. If the Mac is closed while this remains on, it may stay awake and heat or drain its battery in a bag.
 
 ## Verified defects and risks
 
-### Critical / high
+The following are confirmed by reading the original source; runtime observations are called out separately.
 
-1. **No ownership tracking.** The original treats any `SleepDisabled == 1` as its own and toggles it off. It cannot distinguish a setting it enabled from one deliberately enabled by the user, another app, or an earlier HeatGuard process.
-2. **No restoration on quit or termination.** There is no `applicationWillTerminate`, signal handling, logout/shutdown handling, or persistent ownership marker. Quitting or a normal termination leaves `disablesleep` unchanged. A crash, `SIGKILL`, or power loss can leave it enabled indefinitely.
-3. **No battery protection.** There is no low-battery cutoff and no option to restore sleep when AC is unplugged. This is especially risky with a persistent no-sleep policy.
-4. **No automatic-off timer.** The no-sleep state has no time limit or remaining-time display.
-5. **Missing temperature becomes zero.** `cpuTemp() ?? 0` treats absent macmon, an unsupported architecture, process failure, and malformed output as 0 °C. That is interpreted as cool and can defeat the temperature cutoff rather than reporting “unavailable.” Missing CPU data similarly becomes 0%.
+### High risk
 
-### Medium
+1. **No ownership tracking.** The original reads only the global `SleepDisabled` value. It cannot tell whether HeatGuard, the user, another app, or a previous HeatGuard process enabled it.
+2. **No restoration on exit.** There is no ownership marker, `applicationShouldTerminate`, `applicationWillTerminate`, signal handler, or logout/shutdown handler. If HeatGuard enabled the setting, quitting or crashing leaves it enabled.
+3. **No battery cutoff or unplug cutoff.** The original does not read battery charge or AC state.
+4. **No automatic-off timer.** The app can keep the system awake indefinitely until the user manually turns it off.
+5. **Missing readings are treated as safe.** The sampling path uses `cpuBusy() ?? 0` and `cpuTemp() ?? 0`; unavailable or malformed readings therefore look like 0% CPU and 0°C. The baseline `--sample` observed unavailable CPU/temperature (`busy=-1`, `temp=nil`), confirming those sources were unavailable during this run.
 
-6. **Automatic shutoff has no privileged fallback and no retry.** It only tries `sudo -n /usr/bin/pmset -a disablesleep 0`, with `allowPrompt: false`. Without a matching passwordless sudoers rule, auto-off cannot succeed. It does issue a notification on failure, so the initial suspicion that this path was completely silent was **not** confirmed; however, it neither retries nor escalates to an administrator prompt, and notification delivery itself is not checked.
-7. **Synchronous subprocesses can stall UI work.** The timer's sampling subprocesses run on a serial background queue, so the original does not simply run all of `top`/`pmset` on the main thread. However, `menuWillOpen`, `refreshIcon`, and toggle-state discovery call `sleepDisabled()` synchronously on the main thread. `run` also has no timeout and reads stdout/stderr sequentially, so a blocked or verbose child can stall its caller.
-8. **External process sampling is fragile and expensive.** CPU sampling depends on parsing localized/human-readable `top` output, thermal state on parsing `pmset -g therm`, and power state on parsing `pmset -g`. The original `--sample` took 3.22 seconds. Native CPU, battery/AC, and thermal APIs avoid most of this fragility.
-9. **AppleScript strings are not escaped.** `notify` interpolates the title/body directly inside a quoted AppleScript source string. Quotes, backslashes, or line breaks can produce malformed script or alter its meaning. The fixed `0`/`1` power command itself does not accept arbitrary user text, but the general helper is unsafe.
-10. **Architecture and optional dependency handling are incomplete.** The original executable is only arm64. `build.sh` hardcodes `/opt/homebrew/bin/macmon`, fails if it is absent, and bundles an arm64-only executable without checking compatibility.
-11. **No stale-state recovery.** On a later launch, the original cannot detect a previous owner that crashed, explain why sleep is disabled, or offer safe adoption/restoration.
+### Medium risk
 
-### Low / completeness
+6. **Automatic-off does not have a password prompt or retry.** It calls `sudo -n ... disablesleep 0` with `allowPrompt: false`. Without the matching sudoers permission, the change fails. The source does send a notification on failure, so “always silent” is not confirmed; it does not retry and does not check whether notification delivery succeeded.
+7. **Some subprocesses run synchronously on the main thread.** Periodic sampling uses a serial background queue, but `menuWillOpen`, `refreshIcon`, and toggle discovery call `sleepDisabled()` synchronously. The shared `run` helper has no timeout and drains stdout before stderr, so a stuck or verbose child can block its caller. `--sample` also runs its probes synchronously.
+8. **Text parsing is fragile.** CPU depends on `top` output, thermal status depends on `pmset -g therm`, and state depends on `pmset -g`. The thermal command returned errors on this Mac; `top` did not produce a usable busy value in `--sample`.
+9. **AppleScript notification text is not escaped.** `notify` interpolates title/body directly into quoted AppleScript. Quotes, backslashes, or newlines can break the generated script. The fixed sleep command only uses `0` or `1`, but the generic notification helper is unsafe for arbitrary strings.
+10. **Architecture/dependency handling is incomplete.** The original executable is arm64-only. `build.sh` defaults to `/opt/homebrew/bin/macmon`, fails if it is missing, and does not verify macmon's architecture before bundling it. The original `--sample` returned no temperature here.
+11. **No stale-state recovery.** A later launch cannot identify a previous crashed owner, offer restoration/adoption, or explain why sleep remains disabled.
 
-12. No app icon, About UI, MIT license text, build/version presentation, or project/macmon attribution.
-13. `Info.plist` is still version 0.1.0 and lacks the requested icon, copyright, and development-localization metadata.
-14. The UI is Traditional Chinese only; there is no English localization.
-15. There is no automated test suite for cutoff logic, ownership, termination restoration, script escaping, or sudoers generation.
-16. There is no release packaging for ZIP/DMG, checksums, or documented Developer ID/notarization flow.
+### Release completeness
+
+12. No app icon, About window, version/build display, MIT license file, or macmon/project attribution.
+13. `Info.plist` reports version 0.1.0 and lacks the requested icon, copyright, and development-localization metadata.
+14. The interface is Traditional Chinese only.
+15. There is no automated fake-backend suite for cutoffs, ownership, restoration, script escaping, or sudoers generation.
+16. There is no ZIP/DMG release flow, checksum, or documented signing/notarization process.
 
 ## Design implications for 1.0.0
 
-- Persist an ownership record containing PID and start time, and never automatically disable a state owned by someone else.
-- Use a protocol-based power backend with an in-memory test fake. No unit test should invoke a setting-changing `pmset` command.
-- Make all power mutations asynchronous and explicit; restore on every feasible termination path, with passwordless sudo followed by an administrator prompt.
-- Treat missing sensor readings as unavailable, not safe. Keep CPU/temperature consecutive-sample cutoffs and add thermal, battery, unplug, and timer policies as pure functions.
-- Prefer host statistics, IOKit power sources, and `ProcessInfo.thermalState`; keep macmon optional.
-- Quote AppleScript values safely, validate the sudoers file with `visudo -cf` before an explicitly user-initiated install, and test generated scripts as strings only.
+- Record PID and process start time before enabling the global setting; automatically restore only when that marker belongs to this HeatGuard process.
+- Keep a real asynchronous power backend and an in-memory fake. Tests must never change `pmset` settings or run `sudo`.
+- Attempt restoration on quit, termination, signals, and logout/shutdown. Try passwordless `sudo -n` for automatic safety cutoffs, warn on failure, retain ownership, and retry.
+- Treat unavailable sensor data as unavailable. Keep CPU/temperature thresholds and add thermal, battery, unplug, and timer policies as pure logic.
+- Prefer `host_statistics`, IOKit power-source data, and `ProcessInfo.thermalState`; keep macmon optional and Apple-Silicon-only.
+- Escape AppleScript strings; validate any optional sudoers rule with `visudo -cf` before installation, install only after an explicit user action, and test generated commands as strings only.

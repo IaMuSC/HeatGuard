@@ -107,13 +107,13 @@ public enum SafetyPolicy {
         if counters.redTemperature >= samples {
             return CutoffDecision(alertLevel: .red, reason: .temperature)
         }
-        if settings.turnOffOnUnplug && !input.onAC {
+        if settings.turnOffWhenUnplugged && !input.onAC {
             return CutoffDecision(alertLevel: .red, reason: .unplugged)
         }
         if settings.batteryCutoffEnabled,
            !input.onAC,
            let battery = input.batteryPercent,
-           battery <= Double(settings.batteryCutoff) {
+           battery <= Double(settings.batteryCutoffPercent) {
             return CutoffDecision(alertLevel: .red, reason: .battery)
         }
         if let enabledAt = input.enabledAt,

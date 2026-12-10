@@ -11,11 +11,15 @@ public enum SelfTest {
         Settings.registerDefaults()
 
         testLocalization()
+        testPowerStateParsing()
         testEscaping()
         testSudoersGeneration()
         testSafetyPolicy()
         testOwnershipAndRestore()
+        testAllRestoreTriggers()
+        testAutomaticOffDoesNotPrompt()
         testNeverDisableForeignState()
+        testStaleMarkerOptions()
 
         if failures.isEmpty {
             print("SELFTEST PASS: all checks passed")
@@ -41,11 +45,20 @@ public enum SelfTest {
     // MARK: - Tests
 
     private static func testLocalization() {
-        check(L.missingKeys().isEmpty, "localization tables differ: \(L.missingKeys())")
+        check(LocalizationTable.missingKeys().isEmpty, "localization tables differ: \(LocalizationTable.missingKeys())")
         let percentage = L("settings.cpuYellow")
         check(percentage == "黃燈：CPU 忙碌度 (%)" || percentage == "Yellow: CPU usage (%)",
               "settings.cpuYellow did not render percent sign: \(percentage)")
         check(L("menu.quit").isEmpty == false, "menu.quit is empty")
+    }
+
+    private static func testPowerStateParsing() {
+        check(RealPowerBackend.parseSleepDisabled("SleepDisabled 1\n") == true,
+              "pmset enabled state parses as true")
+        check(RealPowerBackend.parseSleepDisabled("SleepDisabled 0\n") == false,
+              "pmset disabled state parses as false")
+        check(RealPowerBackend.parseSleepDisabled("No SleepDisabled value\n") == nil,
+              "missing or malformed pmset state remains unavailable")
     }
 
     private static func testEscaping() {
@@ -60,6 +73,8 @@ public enum SelfTest {
         let savedRule = SudoersInstaller.rule(username: "tester")
         check(savedRule == "tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0",
               "sudoers rule is not exactly the expected string")
+        check(SudoersInstaller.rule(username: "bad account") == nil,
+              "sudoers generation rejects unsafe account names")
     }
 
     private static func testSudoersGeneration() {
@@ -72,12 +87,14 @@ public enum SelfTest {
         check(script.contains("'/tmp/heat-guard.sudoers'"), "install script lacks quoted temp path")
         check(script.contains("'/etc/sudoers.d/heatguard-off'"), "install script lacks target path")
         check(script.contains("with administrator privileges"), "install script lacks administrator privileges")
+        check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/cmp -s")
+              && script.contains("root:wheel:440"), "install script validates and protects existing rule")
         check(!script.contains("/usr/bin/pmset -a disablesleep 1"), "install script accidentally allows enabling no-sleep")
     }
 
     private static func testSafetyPolicy() {
         var counters = SampleCounters()
-        let settings = AppSettings()
+        var settings = AppSettings()
         settings.consecutiveSamples = 3
 
         let first = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 99,
@@ -108,8 +125,34 @@ public enum SelfTest {
         check(third.shouldAutoOff && third.reason == .cpu, "third consecutive red CPU sample should cut off")
 
         counters.reset()
+        let hotFirst = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                temperatureC: 90,
+                                                                thermal: .nominal,
+                                                                batteryPercent: 100,
+                                                                onAC: true),
+                                              settings: settings,
+                                              counters: &counters)
+        let hotSecond = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                 temperatureC: 90,
+                                                                 thermal: .nominal,
+                                                                 batteryPercent: 100,
+                                                                 onAC: true),
+                                               settings: settings,
+                                               counters: &counters)
+        let hotThird = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
+                                                                temperatureC: 90,
+                                                                thermal: .nominal,
+                                                                batteryPercent: 100,
+                                                                onAC: true),
+                                              settings: settings,
+                                              counters: &counters)
+        check(!hotFirst.shouldAutoOff && !hotSecond.shouldAutoOff
+              && hotThird.shouldAutoOff && hotThird.reason == .temperature,
+              "temperature cutoff requires configured consecutive samples")
+
+        counters.reset()
         for _ in 1...10 {
-            let decision = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 99,
+            let decision = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
                                                                    temperatureC: nil,
                                                                    thermal: .nominal,
                                                                    batteryPercent: nil,
@@ -131,7 +174,7 @@ public enum SelfTest {
 
         var unplugSettings = AppSettings()
         unplugSettings.consecutiveSamples = 3
-        unplugSettings.turnOffOnUnplug = true
+        unplugSettings.turnOffWhenUnplugged = true
         unplugSettings.batteryCutoffEnabled = false
         let unplugged = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 10,
                                                                 temperatureC: 40,
@@ -151,11 +194,11 @@ public enum SelfTest {
                                                              batteryPercent: 100,
                                                              onAC: true,
                                                              now: Date(timeIntervalSince1970: 10_000),
-                                                             enabledAt: Date(timeIntervalSince1970: 9_000)),
+                                                             enabledAt: Date(timeIntervalSince1970: 2_000)),
                                            settings: timerSettings,
                                            counters: &counters)
         let remaining = SafetyPolicy.remainingSeconds(now: Date(timeIntervalSince1970: 10_000),
-                                                     enabledAt: Date(timeIntervalSince1970: 9_000),
+                                                     enabledAt: Date(timeIntervalSince1970: 3_940),
                                                      settings: timerSettings)
         check(timer.shouldAutoOff && timer.reason == .timer, "expired auto-off timer must cut off")
         check(remaining == 1_140, "auto-off remaining time should be 1140 seconds, got \(remaining ?? -1)")
@@ -181,19 +224,63 @@ public enum SelfTest {
                                          cpuSampler: FixedCPUSampler(10),
                                          temperatureSampler: fixedTemperature(40))
 
-        let enableResult = await(controller.enableSleep)
+        let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
+        check(bootstrap == .sleepDisabled, "disabled fake state should bootstrap without ownership")
+        let enableResult = waitFor { completion in controller.enableSleep(completion: completion) }
         check(enableResult == .succeeded, "fake backend enable should succeed")
         check(backend.setCalls.contains(where: { $0.enabled }) == true, "enable was not sent to the backend")
         check(store.load() != nil, "ownership marker was not written after enabling")
         check(controller.ownsSleepDisabled == true, "controller should own sleep after enabling")
 
-        let restoreResult = await(controller.restoreIfOwned)
+        let restoreResult = waitFor { completion in controller.restoreIfOwned(completion: completion) }
         check(restoreResult == .succeeded, "restore should succeed")
         check(backend.setCalls.contains(where: { $0.enabled == false }) == true, "restore did not send disable")
         check(store.load() == nil, "ownership marker was not cleared after restore")
         check(controller.ownsSleepDisabled == false, "controller should not own sleep after restore")
 
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    private static func testAutomaticOffDoesNotPrompt() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend,
+                                         store: store,
+                                         cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        backend.setResult = .failed("simulated missing passwordless rule")
+        let result = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
+        let lastCall = backend.setCalls.last
+        check(result == .failed("simulated missing passwordless rule"), "simulated automatic restore failure is surfaced")
+        check(lastCall?.allowPrompt == false, "automatic restore must not open an administrator prompt")
+        check(controller.hasPendingAutoOff && store.load() != nil,
+              "failed automatic restore retains ownership and retries")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    private static func testAllRestoreTriggers() {
+        for trigger in RestoreTrigger.allCases {
+            let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+            let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+            let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+            let controller = PowerController(backend: backend,
+                                             store: store,
+                                             cpuSampler: FixedCPUSampler(10),
+                                             temperatureSampler: fixedTemperature(40))
+            _ = waitFor { completion in controller.bootstrap(completion: completion) }
+            _ = waitFor { completion in controller.enableSleep(completion: completion) }
+            let result = waitFor { completion in
+                controller.restoreIfOwned(for: trigger, completion: completion)
+            }
+            check(result == .succeeded && backend.reading.sleepDisabled == false && store.load() == nil,
+                  "restore path should clear HeatGuard-owned state for \(trigger)")
+            try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+        }
     }
 
     private static func testNeverDisableForeignState() {
@@ -204,16 +291,16 @@ public enum SelfTest {
         let controller = PowerController(backend: backend,
                                          store: store,
                                          cpuSampler: FixedCPUSampler(99),
-                                         temperatureSampling: fixedTemperature(90))
+                                         temperatureSampler: fixedTemperature(90))
 
-        let bootstrap = await(controller.bootstrap)
+        let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
         check(bootstrap == .enabledBySomethingElse, "missing marker should mean enabled by something else")
-        let enable = await(controller.enableSleep)
+        let enable = waitFor { completion in controller.enableSleep(completion: completion) }
         check(enable != .succeeded, "HeatGuard must not claim a state it did not enable")
-        _ = await(controller.sampleNow)
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
         check(backend.setCalls.isEmpty, "automatic safety cutoffs attempted to change a foreign sleep state")
 
-        let manual = await { completion in controller.disableSleep(manual: true, completion: completion) }
+        let manual = waitFor { completion in controller.disableSleep(manual: true, completion: completion) }
         check(manual == .succeeded, "manual turn-off of foreign state should be allowed")
         check(backend.setCalls.contains(where: { $0.enabled == false }) == true, "manual foreign turn-off was not sent")
 
@@ -229,12 +316,12 @@ public enum SelfTest {
                                          store: store,
                                          cpuSampler: FixedCPUSampler(10),
                                          temperatureSampler: fixedTemperature(40))
-        let staleRecord = OwnershipRecord(pid: 1, processStartTime: 0, enabledAt: Date(timeIntervalSince1970: 10))
+        let staleRecord = OwnershipRecord(pid: Int32.max, processStartTime: 0, enabledAt: Date(timeIntervalSince1970: 10))
         try? store.save(staleRecord)
-        let bootstrap = await(controller.bootstrap)
+        let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
         check(bootstrap == .staleMarker, "dead owner marker should be detected as stale")
 
-        let choice = await(controller.resolveStaleMarker(.turnOffNow))
+        let choice = waitFor { completion in controller.resolveStaleMarker(.turnOffNow, completion: completion) }
         check(choice == .failed(L("error.passwordRuleMissing")) || choice == .succeeded,
               "resolving a stale marker should return a user-visible result")
         check(backend.setCalls.contains(where: { $0.enabled == false }) == true, "turn-off now should ask the backend")
@@ -242,7 +329,7 @@ public enum SelfTest {
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
     }
 
-    private static func await<T>(_ block: (@escaping (T) -> Void) -> Void) -> T {
+    private static func waitFor<T>(_ block: (@escaping (T) -> Void) -> Void) -> T {
         let semaphore = DispatchSemaphore(value: 0)
         var result: T!
         block { value in

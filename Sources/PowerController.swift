@@ -8,6 +8,13 @@ public enum BootstrapOutcome: Equatable {
     case unavailable
 }
 
+public enum RestoreTrigger: CaseIterable {
+    case quit
+    case applicationWillTerminate
+    case signal
+    case logoutOrShutdown
+}
+
 public struct PowerStatus: Equatable {
     public let sleepDisabled: Bool
     public let ownsSleepDisabled: Bool
@@ -16,6 +23,8 @@ public struct PowerStatus: Equatable {
     public let alertLevel: AlertLevel
     public let pendingAutoOff: Bool
     public let warning: String?
+    public let cpuBusy: Double?
+    public let temperatureC: Double?
 
     public init(sleepDisabled: Bool,
                 ownsSleepDisabled: Bool,
@@ -23,7 +32,9 @@ public struct PowerStatus: Equatable {
                 reading: PowerReading,
                 alertLevel: AlertLevel,
                 pendingAutoOff: Bool,
-                warning: String?) {
+                warning: String?,
+                cpuBusy: Double? = nil,
+                temperatureC: Double? = nil) {
         self.sleepDisabled = sleepDisabled
         self.ownsSleepDisabled = ownsSleepDisabled
         self.available = available
@@ -31,6 +42,8 @@ public struct PowerStatus: Equatable {
         self.alertLevel = alertLevel
         self.pendingAutoOff = pendingAutoOff
         self.warning = warning
+        self.cpuBusy = cpuBusy
+        self.temperatureC = temperatureC
     }
 }
 
@@ -50,6 +63,9 @@ public final class PowerController {
     private var level = AlertLevel.normal
     private var pendingAutoOff = false
     private var warning: String?
+    private var lastCPUBusy: Double?
+    private var lastTemperatureC: Double?
+    private var enabledAt: Date?
 
     public init(backend: PowerBackend,
                 store: OwnershipStore = OwnershipStore(),
@@ -106,7 +122,9 @@ public final class PowerController {
                                 reading: backingReading,
                                 alertLevel: level,
                                 pendingAutoOff: pendingAutoOff,
-                                warning: warning)
+                                warning: warning,
+                                cpuBusy: lastCPUBusy,
+                                temperatureC: lastTemperatureC)
         lock.unlock()
         return value
     }
@@ -120,6 +138,18 @@ public final class PowerController {
     private func clearWarning() {
         lock.lock()
         warning = nil
+        lock.unlock()
+    }
+
+    private func setAlertLevel(_ value: AlertLevel) {
+        lock.lock()
+        level = value
+        lock.unlock()
+    }
+
+    private func resetCounters() {
+        lock.lock()
+        counters.reset()
         lock.unlock()
     }
 
@@ -143,10 +173,10 @@ public final class PowerController {
             if let marker {
                 if self.store.isCurrentProcess(marker) {
                     if reading.sleepDisabled {
-                        self.markOwned(true)
+                        self.markOwned(true, enabledAt: marker.enabledAt)
                         completion(.currentlyOwned)
                     } else {
-                        self.store.clear()
+                        self.clearCurrentOwnershipMarker()
                         completion(.sleepDisabled)
                     }
                     return
@@ -156,13 +186,13 @@ public final class PowerController {
                         self.markStale(marker)
                         completion(.staleMarker)
                     } else {
-                        self.store.clear()
+                        self.clearCurrentOrStaleOwnershipMarker()
                         completion(.sleepDisabled)
                     }
                     return
                 }
                 // A live marker from another HeatGuard process is left alone.
-                _ = reading.sleepDisabled
+                self.setWarning(L("error.otherInstance"))
                 completion(.enabledBySomethingElse)
                 return
             }
@@ -186,9 +216,10 @@ public final class PowerController {
         lock.unlock()
     }
 
-    private func markOwned(_ value: Bool) {
+    private func markOwned(_ value: Bool, enabledAt: Date? = nil) {
         lock.lock()
         owned = value
+        self.enabledAt = value ? enabledAt : nil
         if value {
             level = .normal
         }
@@ -225,7 +256,7 @@ public final class PowerController {
                     // of forgetting the un-restored state.
                     let record = self.store.currentRecord()
                     try? self.store.save(record)
-                    self.markOwned(true)
+                    self.markOwned(true, enabledAt: record.enabledAt)
                 }
                 completion(result)
             }
@@ -236,8 +267,9 @@ public final class PowerController {
             }
             stale = nil
             do {
-                try store.save(store.currentRecord())
-                markOwned(true)
+                let record = store.currentRecord()
+                try store.save(record)
+                markOwned(true, enabledAt: record.enabledAt)
                 clearWarning()
                 completion(.succeeded)
             } catch {
@@ -277,67 +309,97 @@ public final class PowerController {
             return
         }
 
+        if let existing = store.load(),
+           !store.isCurrentProcess(existing),
+           !store.isStale(existing) {
+            completion(.failed(L("error.otherInstance")))
+            return
+        }
+
+        let record = store.currentRecord()
+        do {
+            try store.save(record)
+        } catch {
+            completion(.failed("Could not save ownership state: \(error.localizedDescription)"))
+            return
+        }
+
         backend.setSleepDisabled(true, allowPrompt: true) { [weak self] result in
             guard let self else { return }
             switch result {
             case .succeeded:
-                // Ownership is recorded only after the backend reports success.
-                let record = self.store.currentRecord()
-                try? self.store.save(record)
                 self.updateReading(PowerReading(sleepDisabled: true,
                                                 batteryPercent: self.reading.batteryPercent,
                                                 onAC: self.reading.onAC,
                                                 thermal: self.reading.thermal))
-                self.markOwned(true)
+                self.markOwned(true, enabledAt: record.enabledAt)
                 self.setWarning(nil)
-                self.counters.reset()
-                self.level = .normal
+                self.resetCounters()
+                self.setAlertLevel(.normal)
+                self.cpuSampler.reset()
             case .cancelled, .failed(_):
-                break
+                self.clearCurrentOwnershipMarker()
             }
             completion(result)
         }
     }
 
     public func disableSleep(manual: Bool, completion: @escaping (SetResult) -> Void) {
-        guard available, reading.sleepDisabled else {
+        guard available else {
+            completion(.failed(L("error.readState")))
+            return
+        }
+        guard reading.sleepDisabled else {
+            clearCurrentOrStaleOwnershipMarker()
+            markOwned(false)
             lock.lock()
-            if reading.sleepDisabled == false, owned {
-                store.clear()
-                owned = false
-            }
             pendingAutoOff = false
             level = .normal
             lock.unlock()
-            counters.reset()
+            resetCounters()
             completion(.succeeded)
             return
         }
 
-        guard manual || ownsSleepDisabled else {
+        guard manual || (ownsSleepDisabled && hasCurrentOwnershipMarker()) else {
+            if ownsSleepDisabled {
+                markOwned(false)
+                setWarning(L("notice.notOwned"))
+                lock.lock()
+                pendingAutoOff = false
+                level = .red
+                lock.unlock()
+            }
             completion(.failed(L("error.enabledByOther")))
             return
         }
 
-        backend.setSleepDisabled(false, allowPrompt: true) { [weak self] result in
+        backend.setSleepDisabled(false, allowPrompt: manual) { [weak self] result in
             guard let self else { return }
             switch result {
             case .succeeded:
-                self.store.clear()
+                self.clearCurrentOrStaleOwnershipMarker()
                 self.updateReading(PowerReading(sleepDisabled: false,
                                                 batteryPercent: self.reading.batteryPercent,
                                                 onAC: self.reading.onAC,
                                                 thermal: self.reading.thermal))
                 self.markOwned(false)
-                self.counters.reset()
-                self.level = .normal
+                self.resetCounters()
+                self.setAlertLevel(.normal)
+                self.lock.lock()
                 self.pendingAutoOff = false
+                self.lastCPUBusy = nil
+                self.lastTemperatureC = nil
+                self.lock.unlock()
+                self.cpuSampler.reset()
                 self.setWarning(nil)
             case .cancelled, .failed(_):
                 // Keep the ownership marker so a later quit/sample retries.
                 if self.ownsSleepDisabled && !manual {
+                    self.lock.lock()
                     self.pendingAutoOff = true
                     self.level = .red
+                    self.lock.unlock()
                     self.setWarning(Self.failedAutoOffMessage(result))
                 }
             }
@@ -345,35 +407,57 @@ public final class PowerController {
         }
     }
 
-    public func restoreIfOwned(allowPrompt: Bool = true, completion: @escaping (SetResult) -> Void) {
-        guard available, ownsSleepDisabled, reading.sleepDisabled else {
-            if !reading.sleepDisabled {
-                store.clear()
-                markOwned(false)
-            }
-            completion(.succeeded)
-            return
-        }
-
-        backend.setSleepDisabled(false, allowPrompt: allowPrompt) { [weak self] result in
+    public func restoreIfOwned(for trigger: RestoreTrigger = .quit,
+                               allowPrompt: Bool = true,
+                               completion: @escaping (SetResult) -> Void) {
+        _ = trigger
+        backend.readPowerState { [weak self] reading in
             guard let self else { return }
-            switch result {
-            case .succeeded:
-                self.store.clear()
-                self.updateReading(PowerReading(sleepDisabled: false,
-                                                batteryPercent: self.reading.batteryPercent,
-                                                onAC: self.reading.onAC,
-                                                thermal: self.reading.thermal))
-                self.markOwned(false)
-                self.counters.reset()
-                self.level = .normal
-                self.pendingAutoOff = false
-                self.setWarning(nil)
-            case .cancelled, .failed(_):
-                self.setWarning(L("warning.restoreFailed.body"))
-                self.level = .red
+            self.updateReading(reading)
+            guard let reading else {
+                completion(.failed(L("error.readState")))
+                return
             }
-            completion(result)
+
+            guard let marker = self.store.load(), self.store.isCurrentProcess(marker) else {
+                if !reading.sleepDisabled {
+                    self.clearCurrentOrStaleOwnershipMarker()
+                }
+                self.markOwned(false)
+                completion(.succeeded)
+                return
+            }
+
+            guard reading.sleepDisabled else {
+                self.clearCurrentOwnershipMarker()
+                self.markOwned(false)
+                completion(.succeeded)
+                return
+            }
+
+            self.markOwned(true, enabledAt: marker.enabledAt)
+            self.backend.setSleepDisabled(false, allowPrompt: allowPrompt) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    self.clearCurrentOwnershipMarker()
+                    self.updateReading(PowerReading(sleepDisabled: false,
+                                                    batteryPercent: self.reading.batteryPercent,
+                                                    onAC: self.reading.onAC,
+                                                    thermal: self.reading.thermal))
+                    self.markOwned(false)
+                    self.resetCounters()
+                    self.setAlertLevel(.normal)
+                    self.lock.lock()
+                    self.pendingAutoOff = false
+                    self.lock.unlock()
+                    self.setWarning(nil)
+                case .cancelled, .failed(_):
+                    self.setWarning(L("warning.restoreFailed.body"))
+                    self.setAlertLevel(.red)
+                }
+                completion(result)
+            }
         }
     }
 
@@ -387,6 +471,22 @@ public final class PowerController {
         return L("warning.autoOffFailed") + "：" + detail + " " + L("warning.autoOffFailed.retrying")
     }
 
+    private func hasCurrentOwnershipMarker() -> Bool {
+        guard let record = store.load() else { return false }
+        return store.isCurrentProcess(record)
+    }
+
+    private func clearCurrentOwnershipMarker() {
+        guard let record = store.load(), store.isCurrentProcess(record) else { return }
+        store.clear()
+    }
+
+    private func clearCurrentOrStaleOwnershipMarker() {
+        guard let record = store.load(),
+              store.isCurrentProcess(record) || store.isStale(record) else { return }
+        store.clear()
+    }
+
     // MARK: - Sampling
 
     public func sampleNow(completion: ((CutoffDecision?) -> Void)? = nil) {
@@ -397,20 +497,24 @@ public final class PowerController {
             }
             self.updateReading(reading)
             guard let reading else {
-                self.counters.reset()
-                self.level = .red
+                self.resetCounters()
+                self.setAlertLevel(.red)
                 self.setWarning(L("error.readState"))
                 completion?(nil)
                 return
             }
 
             if !reading.sleepDisabled {
-                self.store.clear()
+                self.clearCurrentOrStaleOwnershipMarker()
                 self.markOwned(false)
-                self.counters.reset()
+                self.resetCounters()
                 self.cpuSampler.reset()
-                self.level = .normal
+                self.lock.lock()
+                self.lastCPUBusy = nil
+                self.lastTemperatureC = nil
                 self.pendingAutoOff = false
+                self.level = .normal
+                self.lock.unlock()
                 self.setWarning(nil)
                 completion?(CutoffDecision(alertLevel: .normal))
                 return
@@ -435,12 +539,17 @@ public final class PowerController {
                               completion: ((CutoffDecision?) -> Void)?) {
         lock.lock()
         let shouldRetry = pendingAutoOff && owned
-        let enabledAt = store.load()?.enabledAt
+        let enabledAt = self.enabledAt
         let settings = Settings.current
         lock.unlock()
 
+        lock.lock()
+        lastCPUBusy = cpuBusy
+        lastTemperatureC = temperatureC
+        lock.unlock()
+
         if shouldRetry {
-            disableSleep(manual: false) { [weak self] _ in
+            disableSleep(manual: false) { _ in
                 completion?(CutoffDecision(alertLevel: .red))
             }
             return
@@ -461,7 +570,7 @@ public final class PowerController {
         lock.unlock()
 
         if owned, decision.shouldAutoOff {
-            disableSleep(manual: false) { [weak self] _ in
+            disableSleep(manual: false) { _ in
                 completion?(decision)
             }
         } else {
@@ -472,19 +581,33 @@ public final class PowerController {
     public func autoOffRemainingSeconds(now: Date = Date()) -> Int? {
         lock.lock()
         let owned = owned
-        let enabledAt = store.load()?.enabledAt
+        let enabledAt = self.enabledAt
         lock.unlock()
         guard owned, let enabledAt else { return nil }
         return SafetyPolicy.remainingSeconds(now: now, enabledAt: enabledAt, settings: Settings.current)
     }
 
-    public func restartAutoOffTimer() {
+    @discardableResult
+    public func restartAutoOffTimer() -> Bool {
         lock.lock()
         let owned = owned
         lock.unlock()
-        guard owned else { return }
-        try? store.save(store.currentRecord(enabledAt: Date()))
+        guard owned else { return true }
+        let record = store.currentRecord(enabledAt: Date())
+        do {
+            try store.save(record)
+        } catch {
+            setWarning(L("error.timerSave", error.localizedDescription))
+            lock.lock()
+            level = .red
+            lock.unlock()
+            return false
+        }
+        lock.lock()
+        enabledAt = record.enabledAt
+        lock.unlock()
         clearWarning()
+        return true
     }
 
     public func resetAlertLevelForDisplay() {
