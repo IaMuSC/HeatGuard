@@ -2,30 +2,44 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>HeatGuard</string>
-  <key>CFBundleDisplayName</key><string>合蓋不睡</string>
-  <key>CFBundleIdentifier</key><string>com.heatguard.app</string>
-  <key>CFBundleExecutable</key><string>HeatGuard</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.1.0</string>
-  <key>CFBundleVersion</key><string>3</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 IaMuS</string>
-  <key>CFBundleDevelopmentRegion</key><string>zh-Hant</string>
-  <key>CFBundleDevelopmentLocalizations</key>
-  <array>
-    <string>zh-Hant</string>
-    <string>en</string>
-  </array>
-  <key>HeatGuardProjectURL</key><string>https://github.com/OWNER/HeatGuard</string>
-  <!-- Sponsor destinations. The app stays free; each menu item and About button
-       is hidden while its value stays a placeholder. Replace with real https
-       URLs once the accounts exist (none has been chosen yet). -->
-  <key>HGSponsorURLKofi</key><string>SPONSOR_URL_TBD</string>
-  <key>HGSponsorURLLocal</key><string>SPONSOR_URL_TBD</string>
+	<key>CFBundleDevelopmentLocalizations</key>
+	<array>
+		<string>zh-Hant</string>
+		<string>en</string>
+	</array>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hant</string>
+	<key>CFBundleDisplayName</key>
+	<string>合蓋不睡</string>
+	<key>CFBundleExecutable</key>
+	<string>HeatGuard</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.heatguard.app</string>
+	<key>CFBundleName</key>
+	<string>HeatGuard</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1.1</string>
+	<key>CFBundleVersion</key>
+	<string>4</string>
+	<key>HGSponsorURLKofi</key>
+	<string>SPONSOR_URL_TBD</string>
+	<key>HGSponsorURLLocal</key>
+	<string>SPONSOR_URL_TBD</string>
+	<key>HeatGuardProjectURL</key>
+	<string>https://github.com/OWNER/HeatGuard</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 IaMuS</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
 </dict>
 </plist>

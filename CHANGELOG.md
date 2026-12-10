@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [1.1.1] - 2026-12-10
+
+### Fixed
+
+- Crash when the status menu was opened after launch. Once the sudoers check finished, the app added a row to the menu while the menu was open. AppKit then raised an Objective-C exception and the app quit, which removed the menu-bar icon. An open menu now gets text and check-mark updates only. Any change in the number or kind of items waits until the menu closes. The rule is covered by selftests. The crash itself was not reproduced on the development Mac, either before or after the fix.
+- The app did not recognize the optional sudoers rule. The rule on disk is `/etc/sudoers.d/heat-guard-off`, but the app expected `heatguard-off`, and it tried to read a file that a normal user cannot read. Detection now asks sudo whether the exact allowed command (`/usr/bin/pmset -a disablesleep 0`) is permitted, without running it.
+- Turning sleep off with the rule installed waited only 5 seconds for `sudo -n`. That limit is now 15 seconds, so a slower check no longer falls through to the administrator prompt. The cause of the prompt seen on 1.1.0 is not confirmed.
+
+### Changed
+
+- The sudoers install target is `/etc/sudoers.d/heat-guard-off`. The README uninstall note uses the same name. A rule installed under the old name `heatguard-off` must be removed by hand.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added
