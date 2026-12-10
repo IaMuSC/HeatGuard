@@ -48,6 +48,17 @@ CPU 與溫度警示無法保證預測硬體溫度或避免損壞。合蓋放入�
 
 `build.sh` 建置 arm64 與 x86_64 的 macOS 13 universal binary，使用 ad-hoc 簽章，輸出到 `build/v1.0.0-<timestamp>/HeatGuard.app`；每次建置使用新目錄以保留既有產物。`macmon` 為選用項目；若本機找到 arm64 版本，才會放入 app。也可執行 `python3 scripts/make-icon.py` 重建 app icon。`release.sh` 會封裝最新的成功建置，產生 ZIP、DMG 與 SHA-256 清單；設定 `SIGN_IDENTITY` 可做 Developer ID 簽章，設定 `NOTARY_PROFILE` 可提交公證。兩者需有發行者自己的憑證與 notarytool 設定。
 
+## 贊助
+
+HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，不會解鎖任何東西。選單列的「贊助」項目與關於視窗中的按鈕會用預設瀏覽器開啟贊助連結。
+
+連結來源是 app bundle 內 `Info.plist` 的 `HGSponsorURL`（可另用 `HGSponsorAlternateURL` 放第二個，例如「定期贊助」）。目前兩個值都還是 `SPONSOR_URL_TBD` 佔位值：只要值為空、缺失或仍是佔位值，選單項目與按鈕就會隱藏；只有 `http`/`https` 網址會被開啟。`Mu` 尚未選擇平台，請勿自行填入未確認的帳號網址。
+
+選擇平台後需要改動兩處，讓它們保持一致：
+
+1. `Info.plist`：把 `HGSponsorURL`（與需要時的 `HGSponsorAlternateURL`）換成真實的 `https://` 網址。
+2. `.github/FUNDING.yml`：取消註解對應的平台項目並填上帳號。
+
 ## 常見問題
 
 **為什麼要管理員密碼？** `pmset` 修改系統層級的睡眠行為需要管理員權限。HeatGuard 不會在安裝或啟動時自動停用睡眠。
@@ -117,6 +128,17 @@ Requires Xcode Command Line Tools, Swift, `lipo`, `codesign`, `python3`, and the
 ```
 
 `build.sh` builds an arm64 and x86_64 universal binary for macOS 13 and ad-hoc signs it to a new `build/v1.0.0-<timestamp>/HeatGuard.app` directory, preserving prior outputs. `macmon` is optional and bundled only when an arm64 binary is available. Run `python3 scripts/make-icon.py` to regenerate the app icon. `release.sh` packages the latest successful build and creates a ZIP, DMG, and SHA-256 list. `SIGN_IDENTITY` enables Developer ID signing; `NOTARY_PROFILE` submits the DMG with `notarytool`. Both require the publisher’s own credentials and profile.
+
+## Sponsors
+
+HeatGuard stays free and no feature is gated: sponsoring is entirely optional and unlocks nothing. The "Sponsor" status-menu item and the button in the About window open a sponsor page in the default browser.
+
+The destination comes from the app bundle's Info.plist key `HGSponsorURL` (`HGSponsorAlternateURL` optionally holds a second destination, for example recurring support). Both values are currently the placeholder `SPONSOR_URL_TBD`, so both entries stay hidden today. A missing, empty, or placeholder value hides the entry, and only `http`/`https` URLs can ever be opened.
+
+Once a platform is chosen, update both places so they stay consistent:
+
+1. `Info.plist`: replace `HGSponsorURL` (and `HGSponsorAlternateURL` when used) with a real `https://` URL.
+2. `.github/FUNDING.yml`: uncomment the matching platform entry and fill in the account.
 
 ## FAQ
 
