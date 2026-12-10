@@ -69,9 +69,11 @@ public final class RealPowerBackend: PowerBackend {
                                  allowPrompt: Bool,
                                  completion: @escaping (SetResult) -> Void) {
         if !enabled {
+            // The 5 s timeout used to send a slow-but-valid `sudo -n` down the
+            // password path. 15 s still returns quickly when the rule is absent.
             ProcessRunner.run("/usr/bin/sudo",
-                              ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"],
-                              timeout: 5) { result in
+                              ["-n"] + SudoersInstaller.allowedCommand,
+                              timeout: 15) { result in
                 if result?.status == 0 {
                     completion(.succeeded)
                 } else if !allowPrompt {

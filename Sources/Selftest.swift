@@ -15,6 +15,8 @@ public enum SelfTest {
         testSettingsValidation()
         testEscaping()
         testSudoersGeneration()
+        testSudoersRuleNameAndCommand()
+        testMenuUpdatePolicy()
         testSafetyPolicy()
         testSponsorLinkRules()
         testAutoTriggerRules()
@@ -127,6 +129,46 @@ public enum SelfTest {
               "sudoers generation rejects unsafe account names")
     }
 
+    /// The rule file name, the rule text, and the command PowerBackend runs must
+    /// all come from one place. Mismatched names are what let 1.1.0 miss the rule.
+    private static func testSudoersRuleNameAndCommand() {
+        check(SudoersInstaller.path == "/etc/sudoers.d/heat-guard-off",
+              "sudoers install target is not the name on the user's Mac")
+        check(SudoersInstaller.allowedCommand == ["/usr/bin/pmset", "-a", "disablesleep", "0"],
+              "allowed command is not the automatic turn-off command")
+        if let rule = SudoersInstaller.rule(username: "tester") {
+            check(rule.hasSuffix(" " + SudoersInstaller.allowedCommand.joined(separator: " ")),
+                  "rule text does not end with the allowed command")
+            check(rule.hasPrefix("tester ALL=(root) NOPASSWD: "), "rule text lost the NOPASSWD prefix")
+        } else {
+            check(false, "rule generation failed for a valid account name")
+        }
+        if let script = SudoersInstaller.generateInstallScript(tempPath: "/tmp/x.sudoers", username: "tester") {
+            check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script does not target heat-guard-off")
+            check(!script.contains("heatguard-off"), "install script still references the old filename")
+        } else {
+            check(false, "install script generation failed for a valid account name")
+        }
+    }
+
+    private static func testMenuUpdatePolicy() {
+        let keysA = ["action:none", "separator", "action:toggleSleep:"]
+        let keysB = ["action:none", "action:toggleSleep:"]
+        check(MenuUpdatePolicy.decide(menuIsOpen: false, currentKeys: keysA, newKeys: keysB) == .replaceItems,
+              "closed menu must be rebuilt structurally")
+        check(MenuUpdatePolicy.decide(menuIsOpen: false, currentKeys: keysA, newKeys: keysA) == .replaceItems,
+              "closed menu must be rebuilt even when the shape is unchanged")
+        check(MenuUpdatePolicy.decide(menuIsOpen: true, currentKeys: keysA, newKeys: keysA) == .updateInPlace,
+              "open menu with the same shape must only update text in place")
+        check(MenuUpdatePolicy.decide(menuIsOpen: true, currentKeys: keysA, newKeys: keysB) == .deferUntilClosed,
+              "open menu must never insert or remove items (1.1.0 crash)")
+        check(MenuUpdatePolicy.key(isSeparator: true, action: nil, submenuItemCount: nil) == "separator",
+              "separator key changed")
+        check(MenuUpdatePolicy.key(isSeparator: false, action: "openSettings", submenuItemCount: nil)
+              != MenuUpdatePolicy.key(isSeparator: false, action: "openSettings", submenuItemCount: 3),
+              "a submenu must count as a different shape")
+    }
+
     private static func testSudoersGeneration() {
         guard let script = SudoersInstaller.generateInstallScript(tempPath: "/tmp/heat-guard.sudoers",
                                                                    username: "tester") else {
@@ -135,7 +177,7 @@ public enum SelfTest {
         }
         check(script.contains("/usr/bin/install -m 0440 -o root -g wheel"), "install script lacks mode/ownership")
         check(script.contains("'/tmp/heat-guard.sudoers'"), "install script lacks quoted temp path")
-        check(script.contains("'/etc/sudoers.d/heatguard-off'"), "install script lacks target path")
+        check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script lacks target path")
         check(script.contains("with administrator privileges"), "install script lacks administrator privileges")
         check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/cmp -s")
               && script.contains("root:wheel:440"), "install script validates and protects existing rule")

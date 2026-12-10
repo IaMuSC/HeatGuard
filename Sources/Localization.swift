@@ -153,7 +153,7 @@ public enum LocalizationTable {
         "settings.auto.grace.600": "10 分鐘",
         "settings.notify": "顯示通知（自動開關、安全切斷、計時結束）",
         "rule.explain.title": "安裝免密碼關閉權限",
-        "rule.explain.message": "這會在 /etc/sudoers.d/heatguard-off 安裝一條僅允許以下命令的規則：\n\n%@\n\n不會授予其他 root 權限。安裝後，合蓋不睡自動關閉時就不需要重複輸入管理員密碼。",
+        "rule.explain.message": "這會在 /etc/sudoers.d/heat-guard-off 安裝一條僅允許以下命令的規則：\n\n%@\n\n不會授予其他 root 權限。安裝後，合蓋不睡自動關閉時就不需要重複輸入管理員密碼。",
         "rule.explain.action": "安裝",
         "rule.explain.confirm": "確定要安裝嗎？",
         "rule.explain.confirm.message": "安裝需要在跳出的 AppleScript 對話框中輸入管理員密碼。"
@@ -290,7 +290,7 @@ public enum LocalizationTable {
         "settings.auto.grace.600": "10 minutes",
         "settings.notify": "Show notifications (automatic on/off, safety cutoffs, timer)",
         "rule.explain.title": "Install passwordless turn-off rule",
-        "rule.explain.message": "This installs exactly this rule in /etc/sudoers.d/heatguard-off:\n\n%@\n\nIt does not grant any other root permission. Once installed, automatic turn-off does not need the administrator password every time.",
+        "rule.explain.message": "This installs exactly this rule in /etc/sudoers.d/heat-guard-off:\n\n%@\n\nIt does not grant any other root permission. Once installed, automatic turn-off does not need the administrator password every time.",
         "rule.explain.action": "Install",
         "rule.explain.confirm": "Install this rule?",
         "rule.explain.confirm.message": "Installing requires your administrator password in the AppleScript prompt."

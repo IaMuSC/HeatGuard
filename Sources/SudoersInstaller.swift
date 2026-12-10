@@ -4,13 +4,20 @@ import Foundation
 /// turn-off. Installation is always explicit; nothing in the sampling path
 /// calls `install` on its own.
 public enum SudoersInstaller {
-    public static let path = "/etc/sudoers.d/heatguard-off"
+    /// The filename this app writes. Releases up to 1.1.0 used `heatguard-off`
+    /// (no hyphen), which did not match the rule installed on the Mac. Detection
+    /// no longer depends on the name, so only the install target uses this path.
+    public static let path = "/etc/sudoers.d/heat-guard-off"
+
+    /// The only command the passwordless rule allows, as argv after `sudo -n`.
+    /// PowerBackend, the rule text, and the detection check all use this value.
+    public static let allowedCommand = ["/usr/bin/pmset", "-a", "disablesleep", "0"]
 
     public static func rule(username: String = NSUserName()) -> String? {
         guard username.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*\$?$"#, options: .regularExpression) != nil else {
             return nil
         }
-        return "\(username) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0"
+        return "\(username) ALL=(root) NOPASSWD: \(allowedCommand.joined(separator: " "))"
     }
 
     public static func generateInstallScript(tempPath: String,
@@ -32,27 +39,19 @@ public enum SudoersInstaller {
         return "do shell script \(ScriptEscaping.quoteAppleScriptString(shellCommand)) with administrator privileges"
     }
 
-    /// A read-only check for exact contents, owner/mode, and visudo validity.
-    /// It never executes `pmset` or modifies any policy.
+    /// Detects the rule by asking sudo, not by reading the file. The rule file is
+    /// root:wheel 0440, so an ordinary user cannot read it; reading it always
+    /// failed and made the app report "rule missing" even when the rule worked.
+    /// `sudo -l <command>` only reports whether the command is allowed. It does
+    /// not run pmset and it does not prompt (`-n`).
     public static func isInstalled(username: String = NSUserName(),
                                    completion: @escaping (Bool) -> Void) {
-        DispatchQueue.global(qos: .utility).async {
-            guard let expected = rule(username: username),
-                  let contents = try? String(contentsOfFile: path, encoding: .utf8),
-                  contents == expected + "\n" else {
-                completion(false)
-                return
-            }
-            ProcessRunner.run("/usr/bin/stat", ["-f", "%Su:%Sg:%Lp", path], timeout: 5) { statResult in
-                guard statResult?.status == 0,
-                      statResult?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "root:wheel:440" else {
-                    completion(false)
-                    return
-                }
-                ProcessRunner.run("/usr/sbin/visudo", ["-cf", path], timeout: 5) { result in
-                    completion(result?.status == 0)
-                }
-            }
+        guard rule(username: username) != nil else {
+            completion(false)
+            return
+        }
+        ProcessRunner.run("/usr/bin/sudo", ["-n", "-l"] + allowedCommand, timeout: 10) { result in
+            completion(result?.status == 0)
         }
     }
 

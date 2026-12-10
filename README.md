@@ -100,7 +100,7 @@ HeatGuard 維持免費，全部功能都不需要付費；贊助純屬自願，�
 
 **為什麼溫度顯示無法取得？** 溫度需要 Apple Silicon 與可執行的 `macmon`；CPU、電池與熱狀態仍會使用原生資料來源。
 
-**如何移除？** 先在選單關閉合蓋不睡，並取消登入時自動啟動，再將 `HeatGuard.app` 移到垃圾桶。若曾自行安裝選用的 sudoers 規則，請以管理員方式移除 `/etc/sudoers.d/heatguard-off`；移除 app 不會自動刪除該系統規則。
+**如何移除？** 先在選單關閉合蓋不睡，並取消登入時自動啟動，再將 `HeatGuard.app` 移到垃圾桶。若曾自行安裝選用的 sudoers 規則，請以管理員方式移除 `/etc/sudoers.d/heat-guard-off`；移除 app 不會自動刪除該系統規則。
 
 **能用 Touch ID 授權嗎？** 開啟與手動關閉時的管理員授權由 macOS 授權對話框處理（app 以 `osascript … with administrator privileges` 呼叫）。在具備 Touch ID 的 Mac 上，該對話框通常會提供 Touch ID 選項。這一點尚未在開發機上實際驗證，因為無法在不跳出對話框的情況下測試；請以實際使用為準。HeatGuard 不安裝特權 helper，也不會修改 `/etc`。若想讓終端機的 `sudo` 也使用 Touch ID，可在 macOS 14 以上由使用者自行於 `/etc/pam.d/sudo_local` 加入 `auth       sufficient     pam_tid.so`；這會修改系統設定、需要管理員權限，刪除該行即可還原。
 
@@ -212,7 +212,7 @@ Once accounts are chosen, update both places so they stay consistent:
 
 **Why is temperature unavailable?** Temperature requires Apple Silicon and an executable `macmon`. CPU, battery, and thermal-state readings still use native sources.
 
-**How do I uninstall?** Turn off sleep prevention, disable launch at login, then move `HeatGuard.app` to Trash. If you installed the optional sudoers rule, remove `/etc/sudoers.d/heatguard-off` as an administrator; deleting the app does not remove that system rule.
+**How do I uninstall?** Turn off sleep prevention, disable launch at login, then move `HeatGuard.app` to Trash. If you installed the optional sudoers rule, remove `/etc/sudoers.d/heat-guard-off` as an administrator; deleting the app does not remove that system rule.
 
 **Can I authorize with Touch ID?** The administrator prompt for turning sleep prevention on or off is shown by macOS's authorization dialog (the app calls `osascript … with administrator privileges`). On a Mac with Touch ID, that dialog usually offers Touch ID. This has not been verified on the development Mac, because the dialog cannot be triggered without showing it; confirm it in practice. HeatGuard installs no privileged helper and does not modify `/etc`. To use Touch ID for Terminal `sudo` as well, you can add `auth       sufficient     pam_tid.so` to `/etc/pam.d/sudo_local` yourself on macOS 14 or later. That changes system configuration and needs administrator rights; removing the line reverts it.
 
