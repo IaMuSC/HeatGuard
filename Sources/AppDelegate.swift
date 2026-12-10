@@ -230,12 +230,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         aboutWindow?.show()
     }
 
-    @objc private func openSponsor() {
-        if let url = SponsorLink.destination { NSWorkspace.shared.open(url) }
+    @objc private func openKofiSponsor() {
+        if let url = SponsorLink.kofiDestination { NSWorkspace.shared.open(url) }
     }
 
-    @objc private func openAlternateSponsor() {
-        if let url = SponsorLink.alternateDestination { NSWorkspace.shared.open(url) }
+    @objc private func openLocalSponsor() {
+        if let url = SponsorLink.localDestination { NSWorkspace.shared.open(url) }
     }
 
     @objc private func installPasswordlessRule() {
@@ -517,17 +517,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         menu.addItem(about)
-        if SponsorLink.destination != nil {
-            let sponsor = NSMenuItem(title: L("menu.sponsor"), action: #selector(openSponsor), keyEquivalent: "")
-            sponsor.target = self
-            menu.addItem(sponsor)
-            if let alternate = SponsorLink.alternateDestination {
-                let second = NSMenuItem(title: L("menu.sponsor.alternate"),
-                                        action: #selector(openAlternateSponsor), keyEquivalent: "")
-                second.target = self
-                second.toolTip = alternate.absoluteString
-                menu.addItem(second)
-            }
+        // Each sponsor entry exists only while its Info.plist URL is a real destination.
+        if let kofi = SponsorLink.kofiDestination {
+            let item = NSMenuItem(title: L("menu.sponsor.kofi"), action: #selector(openKofiSponsor), keyEquivalent: "")
+            item.target = self
+            item.toolTip = kofi.absoluteString
+            menu.addItem(item)
+        }
+        if let local = SponsorLink.localDestination {
+            let item = NSMenuItem(title: L("menu.sponsor.local"), action: #selector(openLocalSponsor), keyEquivalent: "")
+            item.target = self
+            item.toolTip = local.absoluteString
+            menu.addItem(item)
         }
         menu.addItem(.separator())
         let quit = NSMenuItem(title: L("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

@@ -2,16 +2,23 @@ import Foundation
 
 /// Where the app may point a user who wants to support development.
 ///
-/// The app itself stays free; nothing here gates a feature. The URL lives in
-/// Info.plist (`HGSponsorURL`) so it can be set at release time without
-/// shipping a real account in the source tree.
+/// The app itself stays free; nothing here gates a feature. The URLs live in
+/// Info.plist so they can be set at release time without shipping a real
+/// account in the source tree.
+///
+/// Two destinations are recognised:
+/// - `HGSponsorURLKofi`: Ko-fi (international).
+/// - `HGSponsorURLLocal`: 歐付寶 実況主 page (Taiwan).
+///
+/// The pre-1.1.0 keys `HGSponsorURL` and `HGSponsorAlternateURL` are still read
+/// as fallbacks when the new key is absent from the bundle entirely.
 public enum SponsorLink {
-    /// Info.plist key holding the single default sponsor destination.
-    public static let plistKey = "HGSponsorURL"
+    public static let kofiPlistKey = "HGSponsorURLKofi"
+    public static let localPlistKey = "HGSponsorURLLocal"
 
-    /// Optional second destination, for a platform that separates one-off
-    /// support from recurring support.
-    public static let alternatePlistKey = "HGSponsorAlternateURL"
+    /// Pre-1.1.0 keys, honoured only when the matching new key is missing.
+    public static let legacyPrimaryPlistKey = "HGSponsorURL"
+    public static let legacyAlternatePlistKey = "HGSponsorAlternateURL"
 
     /// Values that mean "not configured yet". Ship builds keep these in
     /// Info.plist rather than leaving the key empty, so the intent is visible.
@@ -21,22 +28,25 @@ public enum SponsorLink {
     public static var bundle: Bundle = .main
 
     /// True when at least one sponsor destination is usable.
-    public static var isAvailable: Bool { destination != nil }
+    public static var isAvailable: Bool { kofiDestination != nil || localDestination != nil }
 
-    /// The single destination used by the menu item and the About button, or
-    /// nil when nothing is configured.
-    public static var destination: URL? {
-        resolvedDestination(rawValue: bundle.infoDictionary?[plistKey] as? String)
+    /// Ko-fi destination, or nil while the value is missing or a placeholder.
+    public static var kofiDestination: URL? {
+        resolvedDestination(rawValue: value(forKey: kofiPlistKey, legacy: legacyPrimaryPlistKey))
     }
 
-    /// The optional second destination, shown next to the first in About.
-    public static var alternateDestination: URL? {
-        resolvedDestination(rawValue: bundle.infoDictionary?[alternatePlistKey] as? String)
+    /// 歐付寶 (Taiwan) destination, or nil while the value is missing or a placeholder.
+    public static var localDestination: URL? {
+        resolvedDestination(rawValue: value(forKey: localPlistKey, legacy: legacyAlternatePlistKey))
     }
 
-    /// UI callers open these URLs with `NSWorkspace.shared.open`; this type stays
-    /// Foundation-only so the no-GUI self-test can exercise the parsing rules.
-
+    /// Reads the new key; falls back to the legacy key only when the new key is
+    /// absent (not when it is present but a placeholder).
+    static func value(forKey key: String, legacy: String) -> String? {
+        let info = bundle.infoDictionary ?? [:]
+        if info[key] != nil { return info[key] as? String }
+        return info[legacy] as? String
+    }
 
     /// A raw plist string becomes an openable URL only when it is non-empty, not
     /// still a placeholder marker, and uses http or https. Anything else hides

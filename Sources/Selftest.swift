@@ -467,8 +467,9 @@ public enum SelfTest {
               "a malformed sponsor URL must be rejected")
 
         // Menu and About keys stay in step for both languages.
-        check(!L("menu.sponsor").isEmpty && !L("about.sponsor").isEmpty,
-              "sponsor menu and About labels must be localized")
+        check(!L("menu.sponsor.kofi").isEmpty && !L("menu.sponsor.local").isEmpty
+              && !L("about.sponsor.kofi").isEmpty && !L("about.sponsor.local").isEmpty,
+              "Ko-fi and 歐付寶 sponsor labels must be localized")
     }
 
     private static func testMacmonTemperatureParsing() {

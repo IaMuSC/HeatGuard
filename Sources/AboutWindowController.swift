@@ -3,12 +3,12 @@ import Cocoa
 final class AboutWindowController: NSObject {
     private let window: NSWindow
     private let projectURL: URL?
-    private let sponsorURL = SponsorLink.destination
-    private let sponsorAlternateURL = SponsorLink.alternateDestination
+    private let kofiURL = SponsorLink.kofiDestination
+    private let localURL = SponsorLink.localDestination
 
     override init() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
         let rawProjectURL = Bundle.main.infoDictionary?["HeatGuardProjectURL"] as? String ?? ""
         if let url = URL(string: rawProjectURL), url.host == "github.com", !rawProjectURL.contains("OWNER") {
             projectURL = url
@@ -31,13 +31,13 @@ final class AboutWindowController: NSObject {
         projectDescription.textColor = .secondaryLabelColor
         let macmon = linkButton(title: L("about.macmon"), action: #selector(openMacmon))
         var linkViews: [NSView] = [project, projectDescription, macmon]
-        if sponsorURL != nil {
-            // The button only exists when a real destination is configured.
-            let sponsor = linkButton(title: L("about.sponsor"), action: #selector(openSponsor))
-            linkViews.append(sponsor)
-            if sponsorAlternateURL != nil {
-                linkViews.append(linkButton(title: L("about.sponsor.alternate"),
-                                            action: #selector(openAlternateSponsor)))
+        if kofiURL != nil || localURL != nil {
+            // Each button exists only when its real destination is configured.
+            if kofiURL != nil {
+                linkViews.append(linkButton(title: L("about.sponsor.kofi"), action: #selector(openKofiSponsor)))
+            }
+            if localURL != nil {
+                linkViews.append(linkButton(title: L("about.sponsor.local"), action: #selector(openLocalSponsor)))
             }
             let note = NSTextField(labelWithString: L("about.sponsor.note"))
             note.textColor = .secondaryLabelColor
@@ -83,12 +83,12 @@ final class AboutWindowController: NSObject {
         NSWorkspace.shared.open(URL(string: "https://github.com/vladkens/macmon")!)
     }
 
-    @objc private func openSponsor() {
-        if let sponsorURL { NSWorkspace.shared.open(sponsorURL) }
+    @objc private func openKofiSponsor() {
+        if let kofiURL { NSWorkspace.shared.open(kofiURL) }
     }
 
-    @objc private func openAlternateSponsor() {
-        if let sponsorAlternateURL { NSWorkspace.shared.open(sponsorAlternateURL) }
+    @objc private func openLocalSponsor() {
+        if let localURL { NSWorkspace.shared.open(localURL) }
     }
 
     @objc private func closeWindow() { window.orderOut(nil) }

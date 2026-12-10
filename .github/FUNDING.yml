@@ -9,15 +9,16 @@
 # github: [SPONSOR_URL_TBD]     # Replace with a GitHub Sponsors username, e.g. github: [musheng]
 # patreon: SPONSOR_URL_TBD
 # open_collective: SPONSOR_URL_TBD
-# ko_fi: SPONSOR_URL_TBD
+# ko_fi: KOFI_USERNAME_TBD    # Ko-fi username (international). Fill in once the account exists.
 # tidelift: SPONSOR_URL_TBD
 # community_bridge: SPONSOR_URL_TBD
 # liberapay: SPONSOR_URL_TBD
 # issuehunt: SPONSOR_URL_TBD
 # otechie: SPONSOR_URL_TBD
 # lfx_crowdfunding: SPONSOR_URL_TBD
+# 歐付寶 (Taiwan) has no built-in FUNDING.yml key; list its page under custom.
 # custom: ['https://SPONSOR_URL_TBD']
 
-# The in-app "贊助 / Sponsor" menu item and About button read the URL from
-# Info.plist (HGSponsorURL, HGSponsorAlternateURL), not from this file. Keep them
-# consistent when a real destination is chosen.
+# The in-app sponsor entries read their URLs from Info.plist (HGSponsorURLKofi for
+# Ko-fi, HGSponsorURLLocal for 歐付寶), not from this file. Keep them consistent
+# when a real destination is chosen.
