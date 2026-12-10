@@ -18,6 +18,7 @@ swiftc -O -swift-version 5 \
   Sources/SafetyPolicy.swift \
   Sources/PowerController.swift \
   Sources/SponsorLink.swift \
+  Sources/AutoTrigger.swift \
   Sources/Selftest.swift \
   Tests/TestMain.swift \
   -framework IOKit

@@ -17,6 +17,7 @@ public enum SelfTest {
         testSudoersGeneration()
         testSafetyPolicy()
         testSponsorLinkRules()
+        testAutoTriggerRules()
         testMacmonTemperatureParsing()
         testOwnershipStartTimeValidation()
         testOwnershipAndRestore()
@@ -470,6 +471,85 @@ public enum SelfTest {
         check(!L("menu.sponsor.kofi").isEmpty && !L("menu.sponsor.local").isEmpty
               && !L("about.sponsor.kofi").isEmpty && !L("about.sponsor.local").isEmpty,
               "Ko-fi and 歐付寶 sponsor labels must be localized")
+    }
+
+    /// Automatic on/off rules: parsing, edge-triggered enable, grace-period
+    /// disable, manual-off respect, safety blockers, and CLI process matching.
+    private static func testAutoTriggerRules() {
+        check(TriggerItem.parse("cli:claude") == .cli("claude"), "cli: prefix should parse as a CLI trigger")
+        check(TriggerItem.parse("app:Cursor") == .app("Cursor"), "app: prefix should parse as a GUI trigger")
+        check(TriggerItem.parse(" codex ") == .cli("codex"), "a bare name should default to a CLI trigger")
+        check(TriggerItem.parse("") == nil, "an empty trigger must be rejected")
+        check(TriggerItem.parse("a/b") == nil, "a trigger containing a slash must be rejected")
+        check(TriggerItem.parse(String(repeating: "x", count: TriggerItem.maxLength + 1)) == nil,
+              "an oversized trigger must be rejected")
+
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let grace = 120
+        var state = AutoTriggerState()
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
+                                         graceSeconds: grace, state: &state) == .enable,
+              "the first active poll should request enable")
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
+                                         graceSeconds: grace, state: &state) == .none,
+              "a failed or cancelled enable must not be repeated within the same run")
+        state.autoEnabled = true
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, now: t0.addingTimeInterval(40),
+                                         graceSeconds: grace, state: &state) == .none,
+              "an already-enabled session should not be enabled again")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(60),
+                                         graceSeconds: grace, state: &state) == .none,
+              "a trigger gap shorter than the grace period must not turn sleep off")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(100),
+                                         graceSeconds: grace, state: &state) == .none,
+              "the grace period counts from the last active poll")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(160),
+                                         graceSeconds: grace, state: &state) == .disable,
+              "after the full grace period the automatic session should turn off")
+
+        var manual = AutoTriggerState()
+        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
+                                       graceSeconds: grace, state: &manual)
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
+                                         graceSeconds: grace, state: &manual) == .none,
+              "a manual turn-off during a running trigger must not be overridden")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, now: t0.addingTimeInterval(400),
+                                         graceSeconds: grace, state: &manual) == .none,
+              "a session HeatGuard did not start must never be switched off by triggers")
+
+        var restarted = AutoTriggerState()
+        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
+                                       graceSeconds: grace, state: &restarted)
+        _ = AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, now: t0.addingTimeInterval(10),
+                                       graceSeconds: grace, state: &restarted)
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
+                                         graceSeconds: grace, state: &restarted) == .enable,
+              "a new trigger run after a gap should be allowed to enable again")
+
+        var settings = AppSettings()
+        settings.turnOffWhenUnplugged = false
+        check(AutoTriggerPolicy.enableBlocker(thermal: .serious, batteryPercent: 90, onAC: true,
+                                              settings: settings) == .thermal,
+              "automatic enable must be blocked under serious thermal pressure")
+        settings.batteryCutoffPercent = 20
+        check(AutoTriggerPolicy.enableBlocker(thermal: .nominal, batteryPercent: 15, onAC: false,
+                                              settings: settings) == .battery,
+              "automatic enable must be blocked when a battery cutoff would fire at once")
+        check(AutoTriggerPolicy.enableBlocker(thermal: .nominal, batteryPercent: 15, onAC: true,
+                                              settings: settings) == nil,
+              "a low battery on AC power must not block automatic enable")
+
+        let ps = """
+        /usr/local/bin/claude --resume
+        /usr/bin/node /opt/homebrew/bin/codex exec
+        /Applications/Cursor.app/Contents/MacOS/Cursor
+        /bin/zsh -l
+        """
+        check(AutoTriggerPolicy.cliMatches(psArgsOutput: ps, names: ["claude", "codex", "aider"])
+              == ["claude", "codex"],
+              "CLI matching should find direct binaries and script launchers, and nothing else")
+        check(AutoTriggerPolicy.cliMatches(psArgsOutput: "/usr/bin/grep claude", names: ["claude"]).isEmpty,
+              "a process merely mentioning a name in its arguments must not match")
     }
 
     private static func testMacmonTemperatureParsing() {

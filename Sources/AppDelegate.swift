@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var lastCutoffNotice: CutoffReason?
     private var notificationDelegateInstalled = false
     private var menuIsOpen = false
+    private var triggerMonitor: AutoTriggerMonitor?
+    private var triggerState = AutoTriggerState()
+    private var lastTriggerMatches: [String] = []
 
     private static let emptyCup: NSImage? = {
         let image = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: L("app.name"))
@@ -55,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         }
         startPollTimer(interval: TimeInterval(Settings.current.sampleIntervalSeconds))
+        configureAutoTrigger()
         refreshMenu()
         logStartupMetrics()
     }
@@ -150,6 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
         let state = controller.status()
+        // Any path that ends sleep prevention (cutoff, timer, manual) clears the
+        // automatic-session flag, so a later trigger cannot act on it.
+        if !state.reading.sleepDisabled { triggerState.autoEnabled = false }
         if state.warning == nil { lastPresentedWarning = nil }
         if state.pendingAutoOff, let warning = state.warning {
             if warning != lastPresentedWarning {
@@ -162,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard let reason = decision.reason, lastCutoffNotice != reason else { return }
         lastCutoffNotice = reason
         if !state.reading.sleepDisabled {
-            deliverNotice(L("notice.autoOff"), body: reason.localizedDescription)
+            notifyEvent(L("notice.autoOff"), body: reason.localizedDescription)
         } else if !state.ownsSleepDisabled {
             deliverWarning(L("notice.notOwned") + "\n" + L("notice.notOwned.body"), showDialog: false)
         }
@@ -174,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 switch result {
                 case .succeeded:
+                    // A manual change always hands the session back to the user.
+                    self.triggerState.autoEnabled = false
                     if self.controller.ownsSleepDisabled {
                         self.restartTimerOrWarn()
                         self.deliverNotice(L("notice.enabled"), body: "")
@@ -206,6 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 Settings.save(settings)
                 self.restartTimerOrWarn()
+                self.restartTimerOrWarn()
+                self.configureAutoTrigger()
                 self.sampleNow()
             }
         }
@@ -285,6 +296,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func invalidateRuleStatus() {
         ruleStatus = nil
+    }
+
+    // MARK: - Automatic on/off for watched apps and tools
+
+    private func configureAutoTrigger() {
+        let settings = Settings.current
+        guard settings.autoTriggerEnabled else {
+            // Turning the feature off stops watching. The current session, if any,
+            // stays as it is and is no longer switched off automatically.
+            triggerMonitor?.stop()
+            triggerMonitor = nil
+            triggerState = AutoTriggerState()
+            lastTriggerMatches = []
+            return
+        }
+        if triggerMonitor == nil {
+            triggerMonitor = AutoTriggerMonitor { [weak self] active, matches in
+                self?.handleTrigger(active: active, matches: matches)
+            }
+        }
+        triggerMonitor?.update(items: settings.autoTriggerItems.compactMap(TriggerItem.parse))
+        triggerMonitor?.start()
+    }
+
+    private func handleTrigger(active: Bool, matches: [String]) {
+        let settings = Settings.current
+        guard settings.autoTriggerEnabled else { return }
+        lastTriggerMatches = matches
+        let action = AutoTriggerPolicy.evaluate(active: active,
+                                                sleepDisabled: controller.reading.sleepDisabled,
+                                                now: Date(),
+                                                graceSeconds: settings.autoTriggerGraceSeconds,
+                                                state: &triggerState)
+        switch action {
+        case .none: break
+        case .enable: beginAutoEnable(matches: matches)
+        case .disable: beginAutoDisable(graceSeconds: settings.autoTriggerGraceSeconds)
+        }
+    }
+
+    /// Enabling keeps the normal administrator prompt (Touch ID can answer it).
+    /// It runs at most once per trigger run, so a cancel is not asked again.
+    private func beginAutoEnable(matches: [String]) {
+        let reading = controller.reading
+        if let blocker = AutoTriggerPolicy.enableBlocker(thermal: reading.thermal,
+                                                         batteryPercent: reading.batteryPercent,
+                                                         onAC: reading.onAC,
+                                                         settings: Settings.current) {
+            notifyEvent(L("auto.skipped"), body: blocker.localizedDescription)
+            return
+        }
+        controller.enableSleep { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    self.triggerState.autoEnabled = self.controller.ownsSleepDisabled
+                    self.notifyEvent(L("auto.on"), body: L("auto.on.body", matches.joined(separator: ", ")))
+                    self.sampleNow()
+                case .cancelled:
+                    self.deliverWarning(L("auto.cancelled"), showDialog: false)
+                case .failed(let message):
+                    self.deliverWarning(message, showDialog: false)
+                }
+                self.refreshMenu()
+            }
+        }
+    }
+
+    /// Automatic turn-off never prompts (`allowPrompt: false`), like the safety
+    /// cutoffs; without the passwordless rule the failure is reported instead.
+    private func beginAutoDisable(graceSeconds: Int) {
+        guard triggerState.autoEnabled, controller.ownsSleepDisabled else {
+            triggerState.autoEnabled = false
+            return
+        }
+        controller.disableSleep(manual: false) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    self.triggerState.autoEnabled = false
+                    let minutes = max(1, graceSeconds / 60)
+                    self.notifyEvent(L("auto.off"), body: L("auto.off.body", String(minutes)))
+                    self.sampleNow()
+                case .cancelled:
+                    self.deliverWarning(L("error.cancelled"), showDialog: false)
+                case .failed(let message):
+                    if message != self.lastPresentedWarning {
+                        self.lastPresentedWarning = message
+                        self.deliverWarning(message, showDialog: false)
+                    }
+                }
+                self.refreshMenu()
+            }
+        }
+    }
+
+    /// Event notices (automatic on/off, safety cutoffs, timer) follow the
+    /// Settings switch. Failures are always shown through `deliverWarning`.
+    private func notifyEvent(_ title: String, body: String) {
+        guard Settings.current.notificationsEnabled else { return }
+        deliverNotice(title, body: body)
     }
 
     private func restartTimerOrWarn() {
@@ -484,6 +598,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         if let ruleStatus {
             menu.addItem(disabledItem(L(ruleStatus ? "notice.ruleInstalled" : "notice.ruleMissing")))
+        }
+        if Settings.current.autoTriggerEnabled {
+            let line = lastTriggerMatches.isEmpty
+                ? L("auto.menu.idle")
+                : L("auto.menu.active", lastTriggerMatches.joined(separator: ", "))
+            menu.addItem(disabledItem(line))
         }
         menu.addItem(.separator())
         let toggle = NSMenuItem(title: L(state.reading.sleepDisabled ? "menu.toggle.disable" : "menu.toggle.enable"),

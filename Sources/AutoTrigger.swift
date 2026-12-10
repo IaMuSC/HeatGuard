@@ -1,0 +1,150 @@
+import Foundation
+
+/// One thing HeatGuard watches for. Stored as a string token so it fits in
+/// UserDefaults: `app:<name or bundle id>` for GUI apps and `cli:<process name>`
+/// for command-line tools. A bare name with no prefix is read as a CLI tool.
+public enum TriggerItem: Equatable, Hashable {
+    case app(String)
+    case cli(String)
+
+    public static let maxLength = 80
+
+    public var token: String {
+        switch self {
+        case .app(let name): return "app:" + name
+        case .cli(let name): return "cli:" + name
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .app(let name): return name
+        case .cli(let name): return name
+        }
+    }
+
+    /// Parses a stored token or a typed custom entry. Returns nil for empty,
+    /// oversized, or control-character input so a typo cannot trigger anything.
+    public static func parse(_ raw: String) -> TriggerItem? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let item: TriggerItem
+        if lower.hasPrefix("app:") {
+            item = .app(String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+        } else if lower.hasPrefix("cli:") {
+            item = .cli(String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+        } else {
+            item = .cli(trimmed)
+        }
+        let name = item.displayName
+        guard !name.isEmpty, name.count <= maxLength,
+              !name.contains(where: { $0.isNewline || $0 == "/" || $0 == "," }) else { return nil }
+        return item
+    }
+}
+
+/// Named groups shown as checkboxes in Settings. Anything else the user types
+/// goes into the custom field and is stored as a plain token.
+public enum TriggerPresets {
+    public static let aiCLI: [TriggerItem] = [
+        .cli("claude"), .cli("codex"), .cli("gemini"), .cli("aider"),
+        .cli("cursor-agent"), .cli("ollama"),
+    ]
+    public static let cursor: [TriggerItem] = [.app("Cursor")]
+    public static let antigravity: [TriggerItem] = [.app("Antigravity")]
+    public static let windsurf: [TriggerItem] = [.app("Windsurf")]
+    /// Off by default: a developer editor is open far more often than an agent runs.
+    public static let vscode: [TriggerItem] = [.app("com.microsoft.VSCode")]
+
+    public static let defaultItems: [TriggerItem] = aiCLI + cursor + antigravity + windsurf
+
+    public static var all: [TriggerItem] { aiCLI + cursor + antigravity + windsurf + vscode }
+}
+
+/// Per-session bookkeeping for automatic on/off. It is not persisted: after a
+/// relaunch HeatGuard only turns sleep off for a session it started itself.
+public struct AutoTriggerState: Equatable {
+    /// Whether any trigger was running at the previous evaluation.
+    public var wasActive = false
+    /// Last evaluation at which a trigger was running.
+    public var lastActiveAt: Date?
+    /// True only while HeatGuard itself turned sleep prevention on.
+    public var autoEnabled = false
+    /// Set once an enable was attempted for the current active run, so a
+    /// cancelled password prompt is not repeated every poll.
+    public var attemptedForRun = false
+
+    public init() {}
+}
+
+public enum AutoTriggerAction: Equatable {
+    case none
+    case enable
+    case disable
+}
+
+public enum AutoTriggerPolicy {
+    /// Decides what one poll should do. Enabling needs a rising edge (nothing
+    /// running -> something running) so a manual "off" is never overridden while
+    /// the trigger keeps running. Disabling needs the trigger to have been gone
+    /// for the whole grace period and needs HeatGuard to own the session.
+    public static func evaluate(active: Bool,
+                                sleepDisabled: Bool,
+                                now: Date,
+                                graceSeconds: Int,
+                                state: inout AutoTriggerState) -> AutoTriggerAction {
+        if active {
+            if !state.wasActive {
+                state.attemptedForRun = false
+            }
+            state.wasActive = true
+            state.lastActiveAt = now
+            if !sleepDisabled && !state.attemptedForRun {
+                state.attemptedForRun = true
+                return .enable
+            }
+            return .none
+        }
+
+        state.wasActive = false
+        guard state.autoEnabled, let lastActiveAt = state.lastActiveAt else { return .none }
+        if now.timeIntervalSince(lastActiveAt) >= Double(graceSeconds) {
+            return .disable
+        }
+        return .none
+    }
+
+    /// Automatic enable must never start a session that a safety cutoff would
+    /// end immediately. Returns a reason string when it must be skipped.
+    public static func enableBlocker(thermal: ThermalSeverity,
+                                     batteryPercent: Double?,
+                                     onAC: Bool,
+                                     settings: AppSettings) -> CutoffReason? {
+        if thermal >= .serious { return .thermal }
+        if settings.turnOffWhenUnplugged && !onAC { return .unplugged }
+        if settings.batteryCutoffEnabled, !onAC, let battery = batteryPercent,
+           battery <= Double(settings.batteryCutoffPercent) {
+            return .battery
+        }
+        return nil
+    }
+
+    /// True when a running process matches a CLI trigger. `ps -axo args=` lines
+    /// are passed in; the first token's basename must match, or, for script
+    /// launchers (node, bun, python), the second token's basename.
+    public static func cliMatches(psArgsOutput: String, names: Set<String>) -> Set<String> {
+        var found = Set<String>()
+        let launchers: Set<String> = ["node", "bun", "python", "python3", "deno"]
+        for line in psArgsOutput.split(whereSeparator: \.isNewline) {
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            guard let first = tokens.first else { continue }
+            let firstBase = (first as NSString).lastPathComponent
+            if names.contains(firstBase) { found.insert(firstBase); continue }
+            if launchers.contains(firstBase), tokens.count > 1 {
+                let secondBase = (tokens[1] as NSString).lastPathComponent
+                if names.contains(secondBase) { found.insert(secondBase) }
+            }
+        }
+        return found
+    }
+}

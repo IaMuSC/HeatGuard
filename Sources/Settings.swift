@@ -34,6 +34,15 @@ public struct AppSettings: Equatable {
     public var autoOffMinutes: Int = 120
     public var sampleIntervalSeconds: Int = 30
 
+    /// Automatic on/off while a watched app or tool is running.
+    public var autoTriggerEnabled: Bool = false
+    /// Tokens from `TriggerItem.token`, e.g. `cli:claude`, `app:Cursor`.
+    public var autoTriggerItems: [String] = TriggerPresets.defaultItems.map(\.token)
+    /// How long after the last trigger exits before automatic turn-off.
+    public var autoTriggerGraceSeconds: Int = 120
+    /// Event notices (automatic on/off, safety cutoffs, timer). Failures always show.
+    public var notificationsEnabled: Bool = true
+
     public init() {}
 
     public var isValid: Bool {
@@ -77,6 +86,10 @@ public enum Settings {
     public static let turnOffOnUnplugKey = "turnOffOnUnplug"
     public static let autoOffMinutesKey = "autoOffMinutes"
     public static let sampleIntervalSecondsKey = "sampleIntervalSeconds"
+    public static let autoTriggerEnabledKey = "autoTriggerEnabled"
+    public static let autoTriggerItemsKey = "autoTriggerItems"
+    public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
+    public static let notificationsEnabledKey = "notificationsEnabled"
 
     public static func registerDefaults() {
         let defaults: [String: Any] = [
@@ -89,7 +102,11 @@ public enum Settings {
             batteryCutoffKey: 20,
             turnOffOnUnplugKey: false,
             autoOffMinutesKey: 120,
-            sampleIntervalSecondsKey: 30
+            sampleIntervalSecondsKey: 30,
+            autoTriggerEnabledKey: false,
+            autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
+            autoTriggerGraceKey: 120,
+            notificationsEnabledKey: true
         ]
         UserDefaults.standard.register(defaults: defaults)
     }
@@ -108,6 +125,13 @@ public enum Settings {
         settings.turnOffWhenUnplugged = defaults.bool(forKey: turnOffOnUnplugKey)
         settings.autoOffMinutes = defaults.integer(forKey: autoOffMinutesKey)
         settings.sampleIntervalSeconds = defaults.integer(forKey: sampleIntervalSecondsKey)
+        settings.autoTriggerEnabled = defaults.bool(forKey: autoTriggerEnabledKey)
+        // Unknown or malformed tokens are dropped rather than invalidating every setting.
+        let stored = defaults.stringArray(forKey: autoTriggerItemsKey) ?? []
+        settings.autoTriggerItems = stored.compactMap { TriggerItem.parse($0)?.token }
+        let grace = defaults.integer(forKey: autoTriggerGraceKey)
+        settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
+        settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
         return settings.isValid ? settings : AppSettings()
     }
 
@@ -123,6 +147,10 @@ public enum Settings {
         defaults.set(settings.turnOffWhenUnplugged, forKey: turnOffOnUnplugKey)
         defaults.set(settings.autoOffMinutes, forKey: autoOffMinutesKey)
         defaults.set(settings.sampleIntervalSeconds, forKey: sampleIntervalSecondsKey)
+        defaults.set(settings.autoTriggerEnabled, forKey: autoTriggerEnabledKey)
+        defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
+        defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
+        defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
     }
 
     public static func reset() {
