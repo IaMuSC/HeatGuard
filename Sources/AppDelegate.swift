@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var lastCutoffNotice: CutoffReason?
     private var notificationDelegateInstalled = false
     private var menuIsOpen = false
+    /// Set when the menu changed shape while open; applied in menuDidClose.
+    private var menuNeedsRebuild = false
     private var triggerMonitor: AutoTriggerMonitor?
     private var triggerState = AutoTriggerState()
     private var lastTriggerMatches: [String] = []
@@ -115,13 +117,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        // Not tracking yet, so a full rebuild is safe here.
+        rebuildMenu()
         menuIsOpen = true
         refreshRuleStatusIfNeeded()
-        rebuildMenu()
     }
 
     func menuDidClose(_ menu: NSMenu) {
         menuIsOpen = false
+        if menuNeedsRebuild {
+            rebuildMenu()
+        }
     }
 
     private func sampleNow() {
@@ -566,18 +572,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let state = controller.status()
         let owned = controller.ownsSleepDisabled
 
-        menu.removeAllItems()
-        menu.addItem(disabledItem(statusTitle(state: state, owned: owned)))
+        var items: [NSMenuItem] = []
+        items.append(disabledItem(statusTitle(state: state, owned: owned)))
         if state.reading.sleepDisabled {
-            menu.addItem(.separator())
-            menu.addItem(disabledItem(state.cpuBusy.map { L("menu.monitor.cpu", String(Int($0.rounded()))) }
+            items.append(.separator())
+            items.append(disabledItem(state.cpuBusy.map { L("menu.monitor.cpu", String(Int($0.rounded()))) }
                                       ?? L("menu.monitor.cpu", "—")))
             if let temperature = state.temperatureC {
-                menu.addItem(disabledItem(L("menu.monitor.temp", String(format: "%.1f°C", temperature))))
+                items.append(disabledItem(L("menu.monitor.temp", String(format: "%.1f°C", temperature))))
             } else {
-                menu.addItem(disabledItem(L("menu.monitor.tempUnavailable")))
+                items.append(disabledItem(L("menu.monitor.tempUnavailable")))
             }
-            menu.addItem(disabledItem(L("menu.monitor.thermal", state.reading.thermal.title)))
+            items.append(disabledItem(L("menu.monitor.thermal", state.reading.thermal.title)))
             let powerText: String
             if let battery = state.reading.batteryPercent {
                 powerText = L("menu.monitor.battery", String(Int(battery.rounded()))) + "% · "
@@ -585,31 +591,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             } else {
                 powerText = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerUnknown")
             }
-            menu.addItem(disabledItem(powerText))
+            items.append(disabledItem(powerText))
             if let seconds = controller.autoOffRemainingSeconds() {
-                menu.addItem(disabledItem(L("menu.autoTimer.remaining", remainingText(seconds))))
+                items.append(disabledItem(L("menu.autoTimer.remaining", remainingText(seconds))))
             } else if !owned {
-                menu.addItem(disabledItem(L("menu.autoTimer.otherOwner")))
+                items.append(disabledItem(L("menu.autoTimer.otherOwner")))
             }
         }
 
         if let warning = state.warning {
-            menu.addItem(disabledItem(warning))
+            items.append(disabledItem(warning))
         }
         if let ruleStatus {
-            menu.addItem(disabledItem(L(ruleStatus ? "notice.ruleInstalled" : "notice.ruleMissing")))
+            items.append(disabledItem(L(ruleStatus ? "notice.ruleInstalled" : "notice.ruleMissing")))
         }
         if Settings.current.autoTriggerEnabled {
             let line = lastTriggerMatches.isEmpty
                 ? L("auto.menu.idle")
                 : L("auto.menu.active", lastTriggerMatches.joined(separator: ", "))
-            menu.addItem(disabledItem(line))
+            items.append(disabledItem(line))
         }
-        menu.addItem(.separator())
+        items.append(.separator())
         let toggle = NSMenuItem(title: L(state.reading.sleepDisabled ? "menu.toggle.disable" : "menu.toggle.enable"),
                                 action: #selector(toggleSleep), keyEquivalent: "t")
         toggle.target = self
-        menu.addItem(toggle)
+        items.append(toggle)
 
         let timerItem = NSMenuItem(title: L("menu.autoTimer"), action: nil, keyEquivalent: "")
         let timerMenu = NSMenu()
@@ -621,39 +627,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             timerMenu.addItem(item)
         }
         timerItem.submenu = timerMenu
-        menu.addItem(timerItem)
+        items.append(timerItem)
 
         let settings = NSMenuItem(title: L("menu.settings"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
-        menu.addItem(settings)
+        items.append(settings)
         let login = NSMenuItem(title: L("menu.settings.launch"), action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
+        items.append(login)
         let rule = NSMenuItem(title: L(ruleStatus == true ? "menu.settings.rule.installed" : "menu.settings.rule"),
                               action: #selector(installPasswordlessRule), keyEquivalent: "")
         rule.target = self
-        menu.addItem(rule)
+        items.append(rule)
         let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
-        menu.addItem(about)
+        items.append(about)
         // Each sponsor entry exists only while its Info.plist URL is a real destination.
         if let kofi = SponsorLink.kofiDestination {
             let item = NSMenuItem(title: L("menu.sponsor.kofi"), action: #selector(openKofiSponsor), keyEquivalent: "")
             item.target = self
             item.toolTip = kofi.absoluteString
-            menu.addItem(item)
+            items.append(item)
         }
         if let local = SponsorLink.localDestination {
             let item = NSMenuItem(title: L("menu.sponsor.local"), action: #selector(openLocalSponsor), keyEquivalent: "")
             item.target = self
             item.toolTip = local.absoluteString
-            menu.addItem(item)
+            items.append(item)
         }
-        menu.addItem(.separator())
+        items.append(.separator())
         let quit = NSMenuItem(title: L("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
-        menu.addItem(quit)
+        items.append(quit)
+
+        applyMenuItems(items)
+    }
+
+    /// Applies a freshly built item list. Structural changes happen only while the
+    /// menu is closed; an open menu gets in-place text and state updates, or waits.
+    private func applyMenuItems(_ items: [NSMenuItem]) {
+        let currentKeys = menu.items.map(Self.menuKey)
+        let newKeys = items.map(Self.menuKey)
+        switch MenuUpdatePolicy.decide(menuIsOpen: menuIsOpen, currentKeys: currentKeys, newKeys: newKeys) {
+        case .replaceItems:
+            menuNeedsRebuild = false
+            menu.removeAllItems()
+            for item in items { menu.addItem(item) }
+        case .updateInPlace:
+            menuNeedsRebuild = false
+            for (existing, fresh) in zip(menu.items, items) where !existing.isSeparatorItem {
+                existing.title = fresh.title
+                existing.isEnabled = fresh.isEnabled
+                existing.state = fresh.state
+                existing.toolTip = fresh.toolTip
+                if let existingSub = existing.submenu, let freshSub = fresh.submenu {
+                    for (old, new) in zip(existingSub.items, freshSub.items) {
+                        old.state = new.state
+                    }
+                }
+            }
+        case .deferUntilClosed:
+            menuNeedsRebuild = true
+        }
+    }
+
+    private static func menuKey(_ item: NSMenuItem) -> String {
+        MenuUpdatePolicy.key(isSeparator: item.isSeparatorItem,
+                             action: item.action.map { NSStringFromSelector($0) },
+                             submenuItemCount: item.submenu?.items.count)
     }
 
     private func statusTitle(state: PowerStatus, owned: Bool) -> String {

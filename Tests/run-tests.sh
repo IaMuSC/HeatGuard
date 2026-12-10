@@ -19,6 +19,7 @@ swiftc -O -swift-version 5 \
   Sources/PowerController.swift \
   Sources/SponsorLink.swift \
   Sources/AutoTrigger.swift \
+  Sources/MenuUpdatePolicy.swift \
   Sources/Selftest.swift \
   Tests/TestMain.swift \
   -framework IOKit
