@@ -68,6 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.updateStatusItem()
+                // Take the first readings now (CPU needs two samples), not after the first poll interval.
+                self.sampleNow()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.sampleNow() }
                 if outcome == .staleMarker, !self.didAskAboutStaleMarker {
                     self.didAskAboutStaleMarker = true
                     self.askAboutStaleMarker()

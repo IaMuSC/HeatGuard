@@ -23,6 +23,7 @@ public enum SelfTest {
         testSettingsTouchIDDefault()
         testEnableRefreshesStatusIcon()
         testInFlightSampleCannotUndoEnable()
+        testClosedStateKeepsCPUAndTemperature()
         testAutomaticEnableDoesNotRequireTouchID()
         testMenuUpdatePolicy()
         testSafetyPolicy()
@@ -340,6 +341,24 @@ public enum SelfTest {
     /// Race found while investigating 「turning ON does not switch back to the
     /// full cup」: `pmset -g` read that was already running when the enable
     /// finished carried the pre-enable value and flopped the cup back.
+    /// With sleep prevention off (the capybara's closed state), CPU and temperature must still be
+    /// read and reported, or the fever and heat pictures never appear.
+    private static func testClosedStateKeepsCPUAndTemperature() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(88),
+                                         temperatureSampler: fixedTemperature(81))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        let state = controller.status()
+        check(state.reading.sleepDisabled == false, "closed state should be read as sleep prevention off")
+        check(state.cpuBusy == 88, "closed state must still report CPU use, got \(String(describing: state.cpuBusy))")
+        check(state.temperatureC == 81, "closed state must still report temperature, got \(String(describing: state.temperatureC))")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
     private static func testInFlightSampleCannotUndoEnable() {
         let temporaryStoreDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")

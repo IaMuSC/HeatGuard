@@ -20,8 +20,6 @@ enum CapybaraStyle: Equatable {
 /// frame and bobs. Asleep: the resting pose breathes slightly, and the desktop
 /// widget shows zzz that float up and fade. `phase` drives these small motions.
 enum CapybaraIcon {
-    /// Desktop poses for one walk cycle (the wave is repeated to give it more weight).
-    private static let desktopCycle = ["wave_1", "wave_2", "wave_1", "idle"]
     /// Menu-bar poses for one walk cycle.
     private static let menuBarCycle = ["bar_1", "bar_2"]
     /// Number of phases in the full playful animation loop (0.04s/phase = 14.4s @ 25fps).
@@ -47,7 +45,7 @@ enum CapybaraIcon {
         let cpuTier = cpuBusy >= Double(settings.redCPU) ? 2 : (cpuBusy >= Double(settings.yellowCPU) ? 1 : 0)
         let chosen = choosePose(style: style, frame: f, sweatDrops: drops, sleeping: sleeping,
                                 phase: p, cpuTier: cpuTier, clock: clock)
-        let key = "\(style)-\(f)-\(drops)-\(sleeping)-\(p)-\(cpuTier)-\(chosen.name)-\(Int((chosen.lift * 4096).rounded()))-\(Int((chosen.tilt * 4096).rounded()))-\(chosen.overlayDrops)-\(chosen.music)" as NSString
+        let key = "\(style)-\(f)-\(drops)-\(sleeping)-\(p)-\(cpuTier)-\(chosen.name)-\(Int((chosen.lift * 4096).rounded()))-\(Int((chosen.tilt * 4096).rounded()))-\(chosen.overlayDrops)-\(chosen.music)-\(chosen.blendFrom ?? "")-\(Int(chosen.blendAlpha * 100))" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
         let image = render(pose: chosen, frame: f, style: style, sleeping: sleeping, phase: p)
@@ -90,6 +88,9 @@ enum CapybaraIcon {
         var tilt: CGFloat
         var overlayDrops: Int
         var music: Bool
+        /// While two pictures are changing, the picture being faded out and how far the fade is (0..1).
+        var blendFrom: String? = nil
+        var blendAlpha: CGFloat = 1
     }
 
     private static func choosePose(style: CapybaraStyle, frame: Int, sweatDrops: Int, sleeping: Bool,
@@ -117,10 +118,10 @@ enum CapybaraIcon {
             // Closed: the nap with the orange gag, unchanged.
             if let keyArt = keyframeArt(for: phase) {
                 return Pose(name: keyArt, lift: keyframeLift(keyArt), tilt: 0,
-                            overlayDrops: sweatDrops, music: false)
+                            overlayDrops: 0, music: false)
             }
             return Pose(name: "desk_sleep", lift: breathLift, tilt: 0,
-                        overlayDrops: sweatDrops, music: false)
+                        overlayDrops: 0, music: false)
         }
 
         // Awake. Heat and CPU load both yellow: they take turns every 3 minutes.
@@ -132,15 +133,10 @@ enum CapybaraIcon {
         if busy {
             return liftPose(clock: clock)
         }
-        if let name = stretchName(clock: clock) {
-            return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
+        if let stretch = stretchPose(clock: clock) {
+            return stretch
         }
-        // Still: only the pictures change (no bounce, sway or tilt, so the screen does not shake).
-        return Pose(name: desktopCycle[frame % desktopCycle.count],
-                    lift: 0,
-                    tilt: 0,
-                    overlayDrops: 0,
-                    music: (48..<120).contains(phase) || (210..<282).contains(phase))
+        return wavePose(clock: clock, phase: phase)
     }
 
     /// Fever: fever_1 → fever_2 → fever_3, 3 seconds each.
@@ -167,30 +163,64 @@ enum CapybaraIcon {
     /// (strained, then relaxed), drop it, and the bar bounces once on the ground.
     private static func liftPose(clock: Double) -> Pose {
         let local = clock.truncatingRemainder(dividingBy: 7.0)
-        let name: String
-        switch local {
-        case ..<3.0: name = "lift_rest"
-        case ..<4.5: name = "lift_pull"
-        case ..<5.5: name = "lift_top1"
-        case ..<6.3: name = "lift_top2"
-        case ..<6.5: name = "lift_drop"
-        default: name = "lift_bounce"
+        let steps: [(start: Double, name: String)] = [
+            (0.0, "lift_rest"), (3.0, "lift_pull"), (4.5, "lift_top1"),
+            (5.5, "lift_top2"), (6.3, "lift_drop"), (6.5, "lift_bounce"),
+        ]
+        var index = 0
+        for (i, step) in steps.enumerated() where local >= step.start {
+            index = i
         }
-        return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
+        let current = steps[index]
+        // Each change fades over 0.3 s. The first step (rest) fades in from the bounce at the loop's end.
+        let fadeWindow = 0.3
+        let previous = steps[(index + steps.count - 1) % steps.count].name
+        if local - current.start < fadeWindow {
+            let a = CGFloat((local - current.start) / fadeWindow)
+            let lift = groundOffset(previous) * (1 - a) + groundOffset(current.name) * a
+            return Pose(name: current.name, lift: lift, tilt: 0, overlayDrops: 0, music: false,
+                        blendFrom: previous, blendAlpha: a)
+        }
+        return Pose(name: current.name, lift: groundOffset(current.name), tilt: 0, overlayDrops: 0, music: false)
     }
 
     /// Every 60 seconds (first at 30 s) the awake capybara stretches for 3 seconds:
-    /// idle → arms up → stretch → arms down → idle. Nil means no stretch right now.
-    private static func stretchName(clock: Double) -> String? {
+    /// idle → arms up → stretch → arms down → idle. Each change fades over 0.3 s, so the body
+    /// does not jump in size. Nil means no stretch right now.
+    private static func stretchPose(clock: Double) -> Pose? {
         let local = (clock + 30).truncatingRemainder(dividingBy: 60)
-        switch local {
-        case ..<0.6: return "idle"
-        case ..<1.2: return "stretch_up"
-        case ..<2.0: return "stretch"
-        case ..<2.6: return "stretch_down"
-        case ..<3.0: return "idle"
-        default: return nil
+        guard local < 3.0 else { return nil }
+        let steps: [(start: Double, name: String)] = [
+            (0.0, "idle"), (0.6, "stretch_up"), (1.2, "stretch"), (2.0, "stretch_down"), (2.6, "idle"),
+        ]
+        var index = 0
+        for (i, step) in steps.enumerated() where local >= step.start {
+            index = i
         }
+        let current = steps[index]
+        let fadeWindow = 0.3
+        if index > 0, local < current.start + fadeWindow {
+            let from = steps[index - 1].name
+            let a = CGFloat((local - current.start) / fadeWindow)
+            let lift = groundOffset(from) * (1 - a) + groundOffset(current.name) * a
+            return Pose(name: current.name, lift: lift, tilt: 0, overlayDrops: 0, music: false,
+                        blendFrom: from, blendAlpha: a)
+        }
+        return Pose(name: current.name, lift: groundOffset(current.name), tilt: 0, overlayDrops: 0, music: false)
+    }
+
+    /// Awake and calm: the capybara sits still, and waves for 2.4 seconds every 20 seconds.
+    /// Only the pictures change, with no bounce, sway or tilt, so the screen does not shake.
+    private static func wavePose(clock: Double, phase: Int) -> Pose {
+        let local = clock.truncatingRemainder(dividingBy: 20)
+        let name: String
+        if local < 2.4 {
+            name = Int(local / 0.6) % 2 == 0 ? "wave_1" : "wave_2"
+        } else {
+            name = "idle"
+        }
+        return Pose(name: name, lift: 0, tilt: 0, overlayDrops: 0,
+                    music: (48..<120).contains(phase) || (210..<282).contains(phase))
     }
 
     /// Vertical nudge (upward positive, fraction of the canvas) that puts a picture's ground line
@@ -203,7 +233,8 @@ enum CapybaraIcon {
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
         ]
         guard let bottom = bottoms[name] else { return 0 }
-        return (483 - bottom) / 512
+        // Rows are counted from the top. A larger row is lower on screen, so move up by the difference.
+        return (bottom - 483) / 512
     }
 
     private static func draw(in ctx: CGContext, style: CapybaraStyle, pose: Pose, frame: Int,
@@ -225,9 +256,17 @@ enum CapybaraIcon {
 
         let inset: CGFloat = style == .menuBar ? 0 : 3
         let rect = CGRect(x: inset, y: inset + lift * s, width: s - inset * 2, height: s - inset * 2)
+        // A fade between two pictures: the old one underneath, the new one on top at `blendAlpha`.
+        if let from = pose.blendFrom, let fromArt = image(named: from) {
+            ctx.saveGState()
+            ctx.setAlpha(1 - pose.blendAlpha)
+            ctx.draw(fromArt, in: rect)
+            ctx.restoreGState()
+        }
         let art = image(named: name, tightCrop: style == .menuBar)
         if let art {
             ctx.saveGState()
+            ctx.setAlpha(pose.blendFrom == nil ? 1 : pose.blendAlpha)
             if tilt != 0 {
                 let cx = rect.midX
                 let cy = rect.midY
