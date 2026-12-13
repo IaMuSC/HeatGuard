@@ -228,7 +228,8 @@ enum CapybaraIcon {
     /// on y=483/512, the same line as the nap and idle pictures. Measured from the artwork.
     private static func groundOffset(_ name: String) -> CGFloat {
         let bottoms: [String: CGFloat] = [
-            "lift_rest": 491, "lift_drop": 489, "lift_bounce": 489,
+            // Barbell frames: measured on the body only (the plates reach lower and would move the hips).
+            "lift_rest": 484, "lift_drop": 484, "lift_bounce": 484,
             "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
             "stretch_up": 485, "stretch": 484, "stretch_down": 483,
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
@@ -260,9 +261,10 @@ enum CapybaraIcon {
         let inset: CGFloat = style == .menuBar ? 0 : 3
         let rect = CGRect(x: inset, y: inset + lift * s, width: s - inset * 2, height: s - inset * 2)
         // A fade between two pictures: the old one underneath, the new one on top at `blendAlpha`.
+        // The old picture stays fully opaque underneath; the new one fades in on top. Fading both
+        // would make the middle of the change see-through, which looked like flicker.
         if let from = pose.blendFrom, let fromArt = image(named: from) {
             ctx.saveGState()
-            ctx.setAlpha(1 - pose.blendAlpha)
             ctx.draw(fromArt, in: rect)
             ctx.restoreGState()
         }
