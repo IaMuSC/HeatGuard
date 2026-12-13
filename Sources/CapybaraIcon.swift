@@ -120,7 +120,8 @@ enum CapybaraIcon {
                 return Pose(name: keyArt, lift: keyframeLift(keyArt), tilt: 0,
                             overlayDrops: 0, music: false)
             }
-            return Pose(name: "desk_sleep", lift: breathLift, tilt: 0,
+            // The closed nap stays still: no breathing bob, so the picture does not jump.
+            return Pose(name: "desk_sleep", lift: 0, tilt: 0,
                         overlayDrops: 0, music: false)
         }
 
@@ -231,6 +232,8 @@ enum CapybaraIcon {
             "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
             "stretch_up": 485, "stretch": 484, "stretch_down": 483,
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
+            "k_drop": 487, "k_surprise": 487, "k_paw": 487, "k_nose_hold": 476,
+            "k_on_nose_noorange": 484, "k_head_up_noorange": 484,
         ]
         guard let bottom = bottoms[name] else { return 0 }
         // Rows are counted from the top. A larger row is lower on screen, so move up by the difference.
@@ -341,11 +344,7 @@ enum CapybaraIcon {
     /// line on the same level as the nap picture. Measured from the artwork: the bottom of the
     /// body sits at y=483/512 in the nap picture.
     private static func keyframeLift(_ name: String) -> CGFloat {
-        switch name {
-        case "k_drop", "k_surprise", "k_paw": return -4.0 / 512.0
-        case "k_nose_hold": return 7.0 / 512.0
-        default: return 0
-        }
+        groundOffset(name)
     }
 
     /// Hand-drawn keyframes for the "grab the orange" part of the gag.
