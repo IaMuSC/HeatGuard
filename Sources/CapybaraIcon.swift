@@ -163,10 +163,11 @@ enum CapybaraIcon {
     /// Barbell, 7 seconds per rep: rest on the ground, pull it off the floor, hold at the top
     /// (strained, then relaxed), drop it, and the bar bounces once on the ground.
     private static func liftPose(clock: Double) -> Pose {
-        let local = clock.truncatingRemainder(dividingBy: 7.0)
+        let local = clock.truncatingRemainder(dividingBy: 7.3)
+        // Rest, bend down to grip, pull, hold at the top (strained, then relaxed), drop, bounce.
         let steps: [(start: Double, name: String)] = [
-            (0.0, "lift_rest"), (3.0, "lift_pull"), (4.5, "lift_top1"),
-            (5.5, "lift_top2"), (6.3, "lift_drop"), (6.5, "lift_bounce"),
+            (0.0, "lift_rest"), (2.5, "lift_grab"), (3.3, "lift_pull"), (4.8, "lift_top1"),
+            (5.8, "lift_top2"), (6.6, "lift_drop"), (6.8, "lift_bounce"),
         ]
         var index = 0
         for (i, step) in steps.enumerated() where local >= step.start {
@@ -230,7 +231,7 @@ enum CapybaraIcon {
         let bottoms: [String: CGFloat] = [
             // Barbell frames: measured on the body only (the plates reach lower and would move the hips).
             "lift_rest": 484, "lift_drop": 484, "lift_bounce": 484,
-            "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
+            "lift_grab": 484, "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
             "stretch_up": 485, "stretch": 484, "stretch_down": 483,
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
             "k_drop": 487, "k_surprise": 487, "k_paw": 487, "k_nose_hold": 476,
