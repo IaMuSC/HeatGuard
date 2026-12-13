@@ -120,7 +120,16 @@ public final class RealPowerBackend: PowerBackend {
                         BiometricAuthenticator.authenticate(reason: L("touchid.enable.reason")) { result in
                             switch result {
                             case .succeeded:
-                                self.enableUsingPasswordlessOrAdmin(allowPrompt: allowPrompt, completion: completion)
+                                // Touch ID already was the one prompt. If the passwordless command still
+                                // fails, report it instead of asking for the password a second time.
+                                ProcessRunner.run("/usr/bin/sudo", ["-n"] + SudoersInstaller.allowedOnCommand,
+                                                  timeout: 15) { result in
+                                    if result?.status == 0 {
+                                        completion(.succeeded)
+                                    } else {
+                                        completion(.failed(L("error.passwordRuleMissingOn")))
+                                    }
+                                }
                             case .cancelled:
                                 completion(.cancelled)
                             case .failed(let message):
