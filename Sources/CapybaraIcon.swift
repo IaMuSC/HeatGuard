@@ -160,17 +160,18 @@ enum CapybaraIcon {
         return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
     }
 
-    /// Barbell, 6.5 seconds per rep: rest on the ground, pull it off the floor, hold at the top
-    /// (strained, then relaxed), then drop it.
+    /// Barbell, 7 seconds per rep: rest on the ground, pull it off the floor, hold at the top
+    /// (strained, then relaxed), drop it, and the bar bounces once on the ground.
     private static func liftPose(clock: Double) -> Pose {
-        let local = clock.truncatingRemainder(dividingBy: 6.5)
+        let local = clock.truncatingRemainder(dividingBy: 7.0)
         let name: String
         switch local {
         case ..<3.0: name = "lift_rest"
         case ..<4.5: name = "lift_pull"
         case ..<5.5: name = "lift_top1"
         case ..<6.3: name = "lift_top2"
-        default: name = "lift_drop"
+        case ..<6.5: name = "lift_drop"
+        default: name = "lift_bounce"
         }
         return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
     }
@@ -193,7 +194,7 @@ enum CapybaraIcon {
     /// on y=483/512, the same line as the nap and idle pictures. Measured from the artwork.
     private static func groundOffset(_ name: String) -> CGFloat {
         let bottoms: [String: CGFloat] = [
-            "lift_rest": 491, "lift_drop": 489,
+            "lift_rest": 491, "lift_drop": 489, "lift_bounce": 489,
             "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
             "stretch_up": 485, "stretch": 484, "stretch_down": 483,
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
