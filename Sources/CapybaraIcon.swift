@@ -42,7 +42,9 @@ enum CapybaraIcon {
         let f = ((frame % CapybaraModel.frameCount) + CapybaraModel.frameCount) % CapybaraModel.frameCount
         let p = ((phase % phaseCount) + phaseCount) % phaseCount
         let drops = max(0, min(2, sweatDrops))
-        let cpuTier = cpuBusy >= 70 ? 2 : (cpuBusy >= 35 ? 1 : 0)
+        // CPU tiers follow the yellow/red thresholds the user set in Settings.
+        let settings = Settings.current
+        let cpuTier = cpuBusy >= Double(settings.redCPU) ? 2 : (cpuBusy >= Double(settings.yellowCPU) ? 1 : 0)
         let chosen = choosePose(style: style, frame: f, sweatDrops: drops, sleeping: sleeping,
                                 phase: p, cpuTier: cpuTier, clock: clock)
         let key = "\(style)-\(f)-\(drops)-\(sleeping)-\(p)-\(cpuTier)-\(chosen.name)-\(Int((chosen.lift * 4096).rounded()))-\(Int((chosen.tilt * 4096).rounded()))-\(chosen.overlayDrops)-\(chosen.music)" as NSString
@@ -131,11 +133,10 @@ enum CapybaraIcon {
         if let name = stretchName(clock: clock) {
             return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
         }
-        let bounce: CGFloat = frame % 2 == 0 ? 0.045 : 0.008
-        let sway = CGFloat(sin(Double(phase) / 16.0 * .pi)) * 0.01
+        // Still: only the pictures change (no bounce, sway or tilt, so the screen does not shake).
         return Pose(name: desktopCycle[frame % desktopCycle.count],
-                    lift: bounce + sway,
-                    tilt: frame == 0 ? 0.05 : (frame == 2 ? -0.05 : 0),
+                    lift: 0,
+                    tilt: 0,
                     overlayDrops: 0,
                     music: (48..<120).contains(phase) || (210..<282).contains(phase))
     }
