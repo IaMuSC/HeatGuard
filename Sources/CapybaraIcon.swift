@@ -107,12 +107,14 @@ enum CapybaraIcon {
                         overlayDrops: sweatDrops, music: false)
         }
 
+        // Red (temperature or CPU) switches the Mac off, so the capybara lies down with a fever.
+        if sweatDrops >= 2 || cpuTier >= 2 {
+            let name = feverName(clock: clock)
+            return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
+        }
+
         if sleeping {
-            // Closed: the nap with the orange gag, unchanged. Red heat shows the fever pictures.
-            if sweatDrops >= 2 {
-                let name = feverName(clock: clock)
-                return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
-            }
+            // Closed: the nap with the orange gag, unchanged.
             if let keyArt = keyframeArt(for: phase) {
                 return Pose(name: keyArt, lift: keyframeLift(keyArt), tilt: 0,
                             overlayDrops: sweatDrops, music: false)
