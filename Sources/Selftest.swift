@@ -18,6 +18,7 @@ public enum SelfTest {
         testSudoersRuleNameAndCommand()
         testPasswordlessRuleStates()
         testStatusIconMapping()
+        testCapybaraModel()
         testSettingsLabelClarity()
         testSettingsTouchIDDefault()
         testEnableRefreshesStatusIcon()
@@ -195,6 +196,46 @@ public enum SelfTest {
                       "missing rule-state label \(state.labelKey) for \(language)")
             }
         }
+    }
+
+    /// The capybara walks only while sleep prevention is on, faster as CPU load
+    /// rises, and sweats only when the temperature reaches a user threshold.
+    private static func testCapybaraModel() {
+        check(CapybaraModel.frameInterval(sleepDisabled: false, cpuBusy: 90) == nil,
+              "capybara must rest while sleep prevention is off")
+        let idle = CapybaraModel.frameInterval(sleepDisabled: true, cpuBusy: 0) ?? -1
+        let busy = CapybaraModel.frameInterval(sleepDisabled: true, cpuBusy: 100) ?? -1
+        check(abs(idle - CapybaraModel.slowestFrameInterval) < 0.0001,
+              "0% CPU must walk at the slowest pace, got \(idle)")
+        check(abs(busy - CapybaraModel.fastestFrameInterval) < 0.0001,
+              "100% CPU must walk at the fastest pace, got \(busy)")
+        let mid = CapybaraModel.frameInterval(sleepDisabled: true, cpuBusy: 50) ?? -1
+        check(mid < idle && mid > busy, "pace must fall between the extremes as CPU rises")
+        check(CapybaraModel.frameInterval(sleepDisabled: true, cpuBusy: nil)
+              == CapybaraModel.slowestFrameInterval,
+              "missing CPU data must count as idle")
+        check(CapybaraModel.frameInterval(sleepDisabled: true, cpuBusy: 250) == busy,
+              "CPU above 100% must clamp to the fastest pace")
+
+        check(CapybaraModel.sweatDrops(temperatureC: nil, yellow: 65, red: 80) == 0,
+              "a missing temperature must never show sweat")
+        check(CapybaraModel.sweatDrops(temperatureC: 60, yellow: 65, red: 80) == 0,
+              "below the yellow line there must be no sweat")
+        check(CapybaraModel.sweatDrops(temperatureC: 65, yellow: 65, red: 80) == 1,
+              "at the yellow line there must be one drop")
+        check(CapybaraModel.sweatDrops(temperatureC: 80, yellow: 65, red: 80) == 2,
+              "at the red line there must be two drops")
+
+        check(CapybaraDisplayMode.menuBar.showsMenuBar && !CapybaraDisplayMode.menuBar.showsDesktop,
+              "menu-bar mode must show only the menu bar")
+        check(!CapybaraDisplayMode.desktop.showsMenuBar && CapybaraDisplayMode.desktop.showsDesktop,
+              "desktop mode must show only the widget")
+        check(CapybaraDisplayMode.both.showsMenuBar && CapybaraDisplayMode.both.showsDesktop,
+              "both mode must show the menu bar and the widget")
+        check(CapybaraDisplayMode(rawValue: 9) == nil,
+              "an unknown stored display mode must not decode")
+        check(CapybaraDisplayMode.allCases.map(\.localizationKey).allSatisfy { !$0.isEmpty },
+              "every display mode must have a localization key")
     }
 
     /// The status-bar glyph must follow the state alone. This is the regression

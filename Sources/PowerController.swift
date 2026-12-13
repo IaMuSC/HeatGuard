@@ -392,6 +392,9 @@ public final class PowerController {
                 self.resetCounters()
                 self.setAlertLevel(.normal)
                 self.cpuSampler.reset()
+                // CPU busy needs two counter readings. Take the first one now, so the
+                // next poll already has a value instead of showing "—" for a full interval.
+                _ = self.cpuSampler.busyPercent()
             case .cancelled, .failed(_):
                 self.clearCurrentOwnershipMarker()
             }
@@ -571,15 +574,20 @@ public final class PowerController {
                 self.clearCurrentOrStaleOwnershipMarker()
                 self.markOwned(false)
                 self.resetCounters()
-                self.cpuSampler.reset()
-                self.lock.lock()
-                self.lastCPUBusy = nil
-                self.lastTemperatureC = nil
-                self.pendingAutoOff = false
-                self.level = .normal
-                self.lock.unlock()
-                self.setWarning(nil)
-                completion?(CutoffDecision(alertLevel: .normal))
+                // Keep reading CPU and temperature while sleep prevention is off, so the
+                // desktop capybara can show fever (or heat) as soon as it is needed.
+                // No cutoff logic runs here: these readings only feed the display.
+                let cpuBusy = self.cpuSampler.busyPercent()
+                self.temperatureSampler { temperature in
+                    self.lock.lock()
+                    self.lastCPUBusy = cpuBusy
+                    self.lastTemperatureC = temperature
+                    self.pendingAutoOff = false
+                    self.level = .normal
+                    self.lock.unlock()
+                    self.setWarning(nil)
+                    completion?(CutoffDecision(alertLevel: .normal))
+                }
                 return
             }
 
@@ -648,6 +656,15 @@ public final class PowerController {
         lock.unlock()
         guard owned, let enabledAt else { return nil }
         return SafetyPolicy.remainingSeconds(now: now, enabledAt: enabledAt, settings: Settings.current)
+    }
+
+    public func activeDurationSeconds(now: Date = Date()) -> Int? {
+        lock.lock()
+        let owned = owned
+        let enabledAt = self.enabledAt
+        lock.unlock()
+        guard owned, let enabledAt else { return nil }
+        return max(0, Int(now.timeIntervalSince(enabledAt)))
     }
 
     @discardableResult

@@ -38,6 +38,9 @@ strip -x "$APP/Contents/MacOS/HeatGuard"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+# Capybara artwork for the menu bar and the desktop widget.
+mkdir -p "$APP/Contents/Resources/Capybara"
+cp Resources/Capybara/*.png "$APP/Contents/Resources/Capybara/"
 
 MACMON_PATH="${MACMON:-}"
 if [[ -z "$MACMON_PATH" ]]; then

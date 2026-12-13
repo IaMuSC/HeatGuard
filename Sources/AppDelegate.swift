@@ -13,12 +13,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var signalSources: [DispatchSourceSignal] = []
     private var powerOffObserver: NSObjectProtocol?
     private var ruleStatus: PasswordlessRuleState?
-    /// Symbol currently applied to the status item, so the glyph can be forced
-    /// to update when the state flips (AppKit ignores a repeat assignment).
-    private var appliedSymbol: String?
-    /// Cached template images, keyed by symbol name. `NSImage(systemSymbolName:)`
-    /// is not free, so it is looked up once per symbol.
-    private static var symbolImages: [String: NSImage] = [:]
+    /// Desktop widget, created the first time the display mode shows it.
+    private var capybaraWidget: CapybaraWidget?
+    /// Walk-cycle frame shown next; advanced by `capybaraTimer`.
+    private var capybaraFrame = 0
+    /// Seconds per walk frame currently running, or nil when the capybara rests.
+    private var capybaraInterval: TimeInterval?
+    private var capybaraTimer: DispatchSourceTimer?
+    /// Phase of the desktop widget's zzz and breathing loop; advanced by `flourishTimer`.
+    private var flourishPhase = 0
+    /// Ticks of the 40 ms flourish timer since launch; `clockSeconds` is the same time in seconds.
+    private var flourishTicks = 0
+    private var clockSeconds: Double { Double(flourishTicks) * 0.04 }
+    private var flourishTimer: DispatchSourceTimer?
+    private enum HoverSource { case menuBar, desktop }
+    private var hoverCard: CapybaraHoverCard?
+    private var hoverSource: HoverSource?
+    private var statusHoverTracker: HoverTrackingView?
     private var didAskAboutStaleMarker = false
     private var sampleInFlight = false
     private var terminationInProgress = false
@@ -33,19 +44,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var triggerState = AutoTriggerState()
     private var lastTriggerMatches: [String] = []
 
-    private static func symbolImage(named name: String) -> NSImage? {
-        if let cached = symbolImages[name] { return cached }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: L("app.name"))
-        image?.isTemplate = true
-        if let image { symbolImages[name] = image }
-        return image
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.registerDefaults()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = menu
         menu.delegate = self
+        if let button = statusItem.button {
+            let tracker = HoverTrackingView(frame: button.bounds)
+            tracker.autoresizingMask = [.width, .height]
+            tracker.onHoverChanged = { [weak self] hovering in
+                self?.handleHover(source: .menuBar, hovering: hovering)
+            }
+            button.addSubview(tracker)
+            statusHoverTracker = tracker
+        }
         installTerminationSignalHandlers()
         installPowerOffObserver()
         // The rule check spawns `stat` and `visudo`. It is only needed to label a
@@ -64,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         startPollTimer(interval: TimeInterval(Settings.current.sampleIntervalSeconds))
         configureAutoTrigger()
+        applyDisplayMode()
         refreshMenu()
         logStartupMetrics()
     }
@@ -109,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func applicationWillTerminate(_ notification: Notification) {
         pollTimer?.cancel()
+        capybaraTimer?.cancel()
         if let powerOffObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver)
         }
@@ -120,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        hoverSource = nil
+        hoverCard?.hide()
         // Not tracking yet, so a full rebuild is safe here.
         rebuildMenu()
         menuIsOpen = true
@@ -207,6 +223,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self.refreshMenu()
             }
         }
+    }
+
+    @objc private func selectCapybaraDisplay(_ sender: NSMenuItem) {
+        guard let mode = CapybaraDisplayMode(rawValue: sender.tag) else { return }
+        var settings = Settings.current
+        settings.capybaraDisplay = mode
+        Settings.save(settings)
+        applyDisplayMode()
+        refreshMenu()
     }
 
     @objc private func selectAutoOff(_ sender: NSMenuItem) {
@@ -569,19 +594,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// derived from state via `StatusIcon`, so the "off" cup cannot linger after
     /// turn-on just because the menu body was not rebuilt.
     private func updateStatusItem() {
-        guard statusItem != nil, let button = statusItem.button else { return }
         let state = controller.status()
-        let owned = controller.ownsSleepDisabled
         let appearance = StatusIcon.appearance(for: state)
-        if appliedSymbol != appearance.symbolName {
-            // Clearing first forces AppKit to re-render: assigning the cached
-            // NSImage object again is a no-op for the status item's button.
-            button.image = nil
-            button.image = Self.symbolImage(named: appearance.symbolName)
-            appliedSymbol = appearance.symbolName
+        let settings = Settings.current
+        let drops = CapybaraModel.sweatDrops(temperatureC: state.temperatureC,
+                                             yellow: settings.yellowTemperature,
+                                             red: settings.redTemperature)
+        applyCapybara(sleeping: !state.reading.sleepDisabled, sweatDrops: drops,
+                      interval: CapybaraModel.frameInterval(sleepDisabled: state.reading.sleepDisabled,
+                                                            cpuBusy: state.cpuBusy))
+        if let button = statusItem?.button {
+            button.title = appearance.badge
         }
-        button.title = appearance.badge
-        button.toolTip = statusTitle(state: state, owned: owned)
+        if hoverCard?.isVisible == true {
+            hoverCard?.update(info: makeHoverInfo())
+        }
+    }
+
+    /// Shows or hides the menu-bar item and the desktop widget to match the chosen display mode.
+    private func applyDisplayMode() {
+        let mode = Settings.current.capybaraDisplay
+        statusItem?.isVisible = mode.showsMenuBar
+        if mode.showsDesktop {
+            if capybaraWidget == nil {
+                let widget = CapybaraWidget(menu: menu)
+                widget.setHoverHandler { [weak self] hovering in
+                    self?.handleHover(source: .desktop, hovering: hovering)
+                }
+                capybaraWidget = widget
+            }
+            capybaraWidget?.show()
+            startFlourishTimer()
+        } else {
+            if hoverSource == .desktop {
+                hoverSource = nil
+                hoverCard?.hide()
+            }
+            capybaraWidget?.hide()
+            stopFlourishTimer()
+        }
+        updateStatusItem()
+    }
+
+    /// Drives the desktop widget's small loops (zzz floating, breathing) at a fixed rate,
+    /// independent of the walk timer, which only runs while the capybara is awake.
+    private func startFlourishTimer() {
+        guard flourishTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.04, repeating: 0.04, leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in self?.advanceFlourish() }
+        timer.resume()
+        flourishTimer = timer
+    }
+
+    private func stopFlourishTimer() {
+        flourishTimer?.cancel()
+        flourishTimer = nil
+    }
+
+    private func advanceFlourish() {
+        flourishPhase = (flourishPhase + 1) % CapybaraIcon.phaseCount
+        flourishTicks += 1
+        let state = controller.status()
+        let settings = Settings.current
+        let drops = CapybaraModel.sweatDrops(temperatureC: state.temperatureC,
+                                             yellow: settings.yellowTemperature,
+                                             red: settings.redTemperature)
+        let frame = capybaraInterval == nil ? 0 : capybaraFrame
+        capybaraWidget?.update(CapybaraIcon.image(frame: frame, sweatDrops: drops,
+                                                  sleeping: !state.reading.sleepDisabled,
+                                                  style: .desktop, phase: flourishPhase,
+                                                  cpuBusy: state.cpuBusy ?? 0, clock: clockSeconds))
+    }
+
+    /// Shows the capybara pose for the current state on each surface the user chose,
+    /// and keeps the walk timer in step with CPU load. The timer restarts only when the
+    /// pace changes noticeably, so a steady load does not reset the walk cycle every sample.
+    private func applyCapybara(sleeping: Bool, sweatDrops: Int, interval: TimeInterval?) {
+        let changedPace: Bool
+        switch (capybaraInterval, interval) {
+        case (nil, nil): changedPace = false
+        case let (old?, new?): changedPace = abs(old - new) > 0.02
+        default: changedPace = true
+        }
+        if changedPace {
+            capybaraTimer?.cancel()
+            capybaraTimer = nil
+            capybaraInterval = interval
+            if let interval {
+                let timer = DispatchSource.makeTimerSource(queue: .main)
+                timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(20))
+                timer.setEventHandler { [weak self] in self?.advanceCapybara() }
+                timer.resume()
+                capybaraTimer = timer
+            }
+        }
+        let frame = interval == nil ? 0 : capybaraFrame
+        let mode = Settings.current.capybaraDisplay
+        if mode.showsMenuBar, let button = statusItem?.button {
+            button.image = CapybaraIcon.image(frame: frame, sweatDrops: sweatDrops,
+                                              sleeping: sleeping, style: .menuBar,
+                                              cpuBusy: controller.status().cpuBusy ?? 0)
+        }
+        if mode.showsDesktop, let widget = capybaraWidget {
+            widget.update(CapybaraIcon.image(frame: frame, sweatDrops: sweatDrops,
+                                             sleeping: sleeping, style: .desktop,
+                                             phase: flourishPhase,
+                                             cpuBusy: controller.status().cpuBusy ?? 0,
+                                             clock: clockSeconds))
+        }
+    }
+
+    private func advanceCapybara() {
+        capybaraFrame = (capybaraFrame + 1) % CapybaraModel.frameCount
+        guard let interval = capybaraInterval else { return }
+        let state = controller.status()
+        let drops = CapybaraModel.sweatDrops(temperatureC: state.temperatureC,
+                                             yellow: Settings.current.yellowTemperature,
+                                             red: Settings.current.redTemperature)
+        applyCapybara(sleeping: !state.reading.sleepDisabled, sweatDrops: drops, interval: interval)
     }
 
     private func refreshMenu() {
@@ -656,6 +787,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         timerItem.submenu = timerMenu
         items.append(timerItem)
+
+        let displayItem = NSMenuItem(title: L("capybara.display"), action: nil, keyEquivalent: "")
+        let displayMenu = NSMenu()
+        for mode in CapybaraDisplayMode.allCases {
+            let item = NSMenuItem(title: L(mode.localizationKey), action: #selector(selectCapybaraDisplay(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = mode.rawValue
+            if Settings.current.capybaraDisplay == mode { item.state = .on }
+            displayMenu.addItem(item)
+        }
+        displayItem.submenu = displayMenu
+        items.append(displayItem)
 
         let settings = NSMenuItem(title: L("menu.settings"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
@@ -752,5 +895,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             return hours > 0 ? "\(hours) 小時 \(minutes) 分" : "\(minutes) 分"
         }
         return hours > 0 ? "\(hours)h \(minutes)m" : "\(minutes)m"
+    }
+
+    private func handleHover(source: HoverSource, hovering: Bool) {
+        if hovering {
+            guard !menuIsOpen else { return }
+            let anchor: NSRect
+            let preferBelow: Bool
+            switch source {
+            case .menuBar:
+                guard let button = statusItem?.button, let window = button.window else { return }
+                let rectInWindow = button.convert(button.bounds, to: nil)
+                anchor = window.convertToScreen(rectInWindow)
+                preferBelow = true
+            case .desktop:
+                guard let widget = capybaraWidget, widget.isVisible else { return }
+                anchor = widget.frame
+                preferBelow = false
+            }
+            hoverSource = source
+            let card = hoverCard ?? CapybaraHoverCard()
+            hoverCard = card
+            card.show(info: makeHoverInfo(), near: anchor, preferBelow: preferBelow)
+        } else if hoverSource == source {
+            hoverSource = nil
+            hoverCard?.hide()
+        }
+    }
+
+    private func makeHoverInfo() -> CapybaraHoverCard.Info {
+        let state = controller.status()
+        let owned = controller.ownsSleepDisabled
+        let zh = AppLanguage.traditionalChinese
+        let active = state.reading.sleepDisabled
+
+        let color: NSColor
+        if !state.available {
+            color = .systemGray
+        } else if !active {
+            color = .systemIndigo
+        } else {
+            switch state.alertLevel {
+            case .normal: color = .systemGreen
+            case .yellow: color = .systemYellow
+            case .red: color = .systemRed
+            }
+        }
+
+        let tempText: String
+        if let temp = state.temperatureC {
+            tempText = String(format: "%.1f°C · %@", temp, state.reading.thermal.title)
+        } else {
+            tempText = zh ? "無法讀取" : "Unavailable"
+        }
+
+        let cpuText = state.cpuBusy.map { "\(Int($0.rounded()))%" } ?? "—"
+
+        let usageText: String
+        if !active {
+            usageText = zh ? "休眠中" : "Sleeping"
+        } else if let elapsed = controller.activeDurationSeconds() {
+            let elapsedStr = durationText(elapsed)
+            if let remaining = controller.autoOffRemainingSeconds() {
+                usageText = zh
+                    ? "\(elapsedStr)（剩 \(remainingText(remaining))）"
+                    : "\(elapsedStr) (\(remainingText(remaining)) left)"
+            } else {
+                usageText = elapsedStr
+            }
+        } else {
+            usageText = zh ? "外部開啟" : "External"
+        }
+
+        let powerText: String
+        if let battery = state.reading.batteryPercent {
+            let src = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerBattery")
+            powerText = "\(Int(battery.rounded()))% · \(src)"
+        } else {
+            powerText = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerUnknown")
+        }
+
+        let rows: [(label: String, value: String)] = [
+            (zh ? "CPU 溫度" : "CPU Temp", tempText),
+            (zh ? "CPU 使用率" : "CPU Load", cpuText),
+            (zh ? "使用時間" : "Active Time", usageText),
+            (zh ? "電源狀態" : "Power", powerText),
+        ]
+        return CapybaraHoverCard.Info(title: statusTitle(state: state, owned: owned),
+                                      statusColor: color,
+                                      rows: rows)
+    }
+
+    private func durationText(_ seconds: Int) -> String {
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let secs = seconds % 60
+        if AppLanguage.traditionalChinese {
+            if hours > 0 { return "\(hours) 小時 \(minutes) 分" }
+            if minutes > 0 { return "\(minutes) 分 \(secs) 秒" }
+            return "\(secs) 秒"
+        }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if minutes > 0 { return "\(minutes)m \(secs)s" }
+        return "\(secs)s"
     }
 }

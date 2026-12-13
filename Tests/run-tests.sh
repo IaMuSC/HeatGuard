@@ -22,6 +22,7 @@ swiftc -O -swift-version 5 \
   Sources/AutoTrigger.swift \
   Sources/MenuUpdatePolicy.swift \
   Sources/StatusIcon.swift \
+  Sources/CapybaraModel.swift \
   Sources/Selftest.swift \
   Tests/TestMain.swift \
   -framework IOKit -framework LocalAuthentication

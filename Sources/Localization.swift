@@ -33,6 +33,10 @@ public enum LocalizationTable {
 
     private static let zh: [String: String] = [
         "app.name": "合蓋不睡",
+        "capybara.display": "水豚顯示方式",
+        "capybara.display.menuBar": "狀態列",
+        "capybara.display.desktop": "桌面小水豚",
+        "capybara.display.both": "狀態列與桌面",
         "app.about": "關於",
         "menu.status.enabled": "狀態：🟡 已由其他程式啟用，不會自動關閉",
         "menu.status.enabledOwned": "狀態：🟢 合蓋不睡開啟中",
@@ -189,6 +193,10 @@ public enum LocalizationTable {
 
     private static let en: [String: String] = [
         "app.name": "HeatGuard",
+        "capybara.display": "Capybara display",
+        "capybara.display.menuBar": "Menu bar",
+        "capybara.display.desktop": "Desktop widget",
+        "capybara.display.both": "Menu bar and desktop",
         "app.about": "About",
         "menu.status.enabled": "Status: enabled by another app; auto-off is disabled",
         "menu.status.enabledOwned": "Status: keeping Mac awake",

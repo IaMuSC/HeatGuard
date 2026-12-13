@@ -28,6 +28,7 @@ public struct AppSettings: Equatable {
     public var yellowTemperature: Int = 65
     public var redTemperature: Int = 80
     public var consecutiveSamples: Int = 3
+    public var capybaraDisplay: CapybaraDisplayMode = .menuBar
     public var batteryCutoffEnabled: Bool = true
     public var batteryCutoffPercent: Int = 20
     public var turnOffWhenUnplugged: Bool = false
@@ -95,6 +96,7 @@ public enum Settings {
     public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
     public static let requireTouchIDToEnableKey = "requireTouchIDToEnable"
+    public static let capybaraDisplayKey = "capybaraDisplay"
 
     public static func registerDefaults() {
         let defaults: [String: Any] = [
@@ -112,7 +114,8 @@ public enum Settings {
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
             autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
-            requireTouchIDToEnableKey: true
+            requireTouchIDToEnableKey: true,
+            capybaraDisplayKey: CapybaraDisplayMode.menuBar.rawValue
         ]
         UserDefaults.standard.register(defaults: defaults)
     }
@@ -126,6 +129,7 @@ public enum Settings {
         settings.yellowTemperature = defaults.integer(forKey: yellowTemperatureKey)
         settings.redTemperature = defaults.integer(forKey: redTemperatureKey)
         settings.consecutiveSamples = defaults.integer(forKey: samplesKey)
+        settings.capybaraDisplay = CapybaraDisplayMode(rawValue: defaults.integer(forKey: capybaraDisplayKey)) ?? .menuBar
         settings.batteryCutoffEnabled = defaults.bool(forKey: batteryCutoffEnabledKey)
         settings.batteryCutoffPercent = defaults.integer(forKey: batteryCutoffKey)
         settings.turnOffWhenUnplugged = defaults.bool(forKey: turnOffOnUnplugKey)
@@ -160,6 +164,7 @@ public enum Settings {
         defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
         defaults.set(settings.requireTouchIDToEnable, forKey: requireTouchIDToEnableKey)
+        defaults.set(settings.capybaraDisplay.rawValue, forKey: capybaraDisplayKey)
     }
 
     public static func reset() {
