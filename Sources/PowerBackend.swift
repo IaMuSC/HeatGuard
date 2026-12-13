@@ -126,6 +126,9 @@ public final class RealPowerBackend: PowerBackend {
                                                   timeout: 15) { result in
                                     if result?.status == 0 {
                                         completion(.succeeded)
+                                    } else if allowPrompt {
+                                        // Last resort only: the passwordless command did not work.
+                                        self.adminPrompt(enabled: true, completion: completion)
                                     } else {
                                         completion(.failed(L("error.passwordRuleMissingOn")))
                                     }
