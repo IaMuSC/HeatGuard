@@ -110,17 +110,28 @@ public final class RealPowerBackend: PowerBackend {
             return
         }
         if requireBiometrics {
-            // Touch ID first (with the passcode fallback the policy provides),
-            // then the passwordless command. This replaces the AppleScript
-            // administrator dialog, which has no fingerprint button.
-            BiometricAuthenticator.authenticate(reason: L("touchid.enable.reason")) { result in
-                switch result {
-                case .succeeded:
-                    self.enableUsingPasswordlessOrAdmin(allowPrompt: allowPrompt, completion: completion)
-                case .cancelled:
-                    completion(.cancelled)
-                case .failed(let message):
-                    completion(.failed(message))
+            // Only one prompt, ever. Touch ID cannot grant root, so:
+            // - the passwordless ON rule is installed: Touch ID, then `sudo -n` (no password);
+            // - it is not installed: the administrator password alone (no Touch ID before it).
+            ProcessRunner.run("/usr/bin/sudo", ["-n", "-l"] + SudoersInstaller.allowedOnCommand,
+                              timeout: 15) { ruleCheck in
+                DispatchQueue.main.async {
+                    if ruleCheck?.status == 0 {
+                        BiometricAuthenticator.authenticate(reason: L("touchid.enable.reason")) { result in
+                            switch result {
+                            case .succeeded:
+                                self.enableUsingPasswordlessOrAdmin(allowPrompt: allowPrompt, completion: completion)
+                            case .cancelled:
+                                completion(.cancelled)
+                            case .failed(let message):
+                                completion(.failed(message))
+                            }
+                        }
+                    } else if allowPrompt {
+                        self.adminPrompt(enabled: true, completion: completion)
+                    } else {
+                        completion(.failed(L("error.passwordRuleMissingOn")))
+                    }
                 }
             }
             return
