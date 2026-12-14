@@ -110,8 +110,7 @@ enum CapybaraIcon {
 
         // Red (temperature or CPU) switches the Mac off, so the capybara lies down with a fever.
         if sweatDrops >= 2 || cpuTier >= 2 {
-            let name = feverName(clock: clock)
-            return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
+            return feverPose(clock: clock)
         }
 
         if sleeping {
@@ -140,27 +139,60 @@ enum CapybaraIcon {
         return wavePose(clock: clock, phase: phase)
     }
 
-    /// Fever: fever_1 → fever_2 → fever_3, 3 seconds each.
-    private static func feverName(clock: Double) -> String {
-        ["fever_1", "fever_2", "fever_3"][Int(clock / 3) % 3]
+    /// Fever: fever_1 → fever_2 → fever_3 with smooth crossfade and steady posture.
+    private static func feverPose(clock: Double) -> Pose {
+        let names = ["fever_1", "fever_2", "fever_3"]
+        let stepDuration = 3.0
+        let local = clock.truncatingRemainder(dividingBy: stepDuration * Double(names.count))
+        let index = Int(local / stepDuration) % names.count
+        let intoStep = local - Double(index) * stepDuration
+        let current = names[index]
+        let previous = names[(index + names.count - 1) % names.count]
+
+        let fadeWindow = 0.45
+        if intoStep < fadeWindow {
+            let a = CGFloat(intoStep / fadeWindow)
+            let lift = groundOffset(previous) * (1 - a) + groundOffset(current) * a
+            return Pose(name: current, lift: lift, tilt: 0, overlayDrops: 0, music: false,
+                        blendFrom: previous, blendAlpha: a)
+        }
+        return Pose(name: current, lift: groundOffset(current), tilt: 0,
+                    overlayDrops: 0, music: false)
     }
 
     /// Onsen: steam, then sweat (red: steam, then the flushed face), with a tongue-out
-    /// cool-down for 3 seconds every 25 seconds.
+    /// cool-down for 3 seconds every 25 seconds, crossfaded smoothly with steady posture.
     private static func onsenPose(red: Bool, clock: Double) -> Pose {
         let local = clock.truncatingRemainder(dividingBy: 25)
-        let name: String
-        if local >= 20 && local < 23 {
-            name = "onsen_tongue"
-        } else if Int(clock / 2) % 2 == 0 {
-            name = red ? "onsen_steam2" : "onsen_steam1"
-        } else {
-            name = red ? "onsen_fever" : "onsen_sweat"
+        let nameFor: (Double) -> String = { t in
+            if t >= 20 && t < 23 { return "onsen_tongue" }
+            if Int(t / 2) % 2 == 0 { return red ? "onsen_steam2" : "onsen_steam1" }
+            return red ? "onsen_fever" : "onsen_sweat"
         }
-        return Pose(name: name, lift: groundOffset(name), tilt: 0, overlayDrops: 0, music: false)
+        let current = nameFor(local)
+
+        // Smooth 0.40s crossfade whenever the onsen state changes (at 2s boundaries, 20s, and 23s).
+        let fadeWindow = 0.40
+        let prevTime = (local - fadeWindow + 25).truncatingRemainder(dividingBy: 25)
+        let previous = nameFor(prevTime)
+        if previous != current {
+            let boundary: Double
+            if local >= 23 { boundary = 23 }
+            else if local >= 20 { boundary = 20 }
+            else { boundary = Double(Int(local / 2) * 2) }
+            let elapsed = max(0, local - boundary)
+            if elapsed < fadeWindow {
+                let a = CGFloat(elapsed / fadeWindow)
+                let lift = groundOffset(previous) * (1 - a) + groundOffset(current) * a
+                return Pose(name: current, lift: lift, tilt: 0, overlayDrops: 0, music: false,
+                            blendFrom: previous, blendAlpha: a)
+            }
+        }
+        return Pose(name: current, lift: groundOffset(current), tilt: 0,
+                    overlayDrops: 0, music: false)
     }
 
-    /// Barbell, 7 seconds per rep: rest on the ground, pull it off the floor, hold at the top
+    /// Barbell, 7.3 seconds per rep: rest on the ground, pull it off the floor, hold at the top
     /// (strained, then relaxed), drop it, and the bar bounces once on the ground.
     private static func liftPose(clock: Double) -> Pose {
         let local = clock.truncatingRemainder(dividingBy: 7.3)
@@ -174,8 +206,7 @@ enum CapybaraIcon {
             index = i
         }
         let current = steps[index]
-        // Each change fades over 0.3 s. The first step (rest) fades in from the bounce at the loop's end.
-        let fadeWindow = 0.3
+        let fadeWindow = (current.name == "lift_drop" || current.name == "lift_bounce") ? 0.14 : 0.45
         let previous = steps[(index + steps.count - 1) % steps.count].name
         if local - current.start < fadeWindow {
             let a = CGFloat((local - current.start) / fadeWindow)
@@ -183,7 +214,8 @@ enum CapybaraIcon {
             return Pose(name: current.name, lift: lift, tilt: 0, overlayDrops: 0, music: false,
                         blendFrom: previous, blendAlpha: a)
         }
-        return Pose(name: current.name, lift: groundOffset(current.name), tilt: 0, overlayDrops: 0, music: false)
+        return Pose(name: current.name, lift: groundOffset(current.name),
+                    tilt: 0, overlayDrops: 0, music: false)
     }
 
     /// Every 60 seconds (first at 30 s) the awake capybara stretches for 3 seconds:

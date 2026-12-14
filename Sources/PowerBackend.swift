@@ -113,10 +113,9 @@ public final class RealPowerBackend: PowerBackend {
             // Only one prompt, ever. Touch ID cannot grant root, so:
             // - the passwordless ON rule is installed: Touch ID, then `sudo -n` (no password);
             // - it is not installed: the administrator password alone (no Touch ID before it).
-            ProcessRunner.run("/usr/bin/sudo", ["-n", "-l"] + SudoersInstaller.allowedOnCommand,
-                              timeout: 15) { ruleCheck in
+            SudoersInstaller.isAllowed(SudoersInstaller.allowedOnCommand) { passwordlessOn in
                 DispatchQueue.main.async {
-                    if ruleCheck?.status == 0 {
+                    if passwordlessOn {
                         BiometricAuthenticator.authenticate(reason: L("touchid.enable.reason")) { result in
                             switch result {
                             case .succeeded:

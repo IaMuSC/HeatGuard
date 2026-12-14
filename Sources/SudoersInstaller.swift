@@ -67,13 +67,28 @@ public enum SudoersInstaller {
         return "do shell script \(ScriptEscaping.quoteAppleScriptString(shellCommand)) with administrator privileges"
     }
 
-    /// Asks sudo whether one command is allowed. `sudo -l <command>` only reports
-    /// whether the command may run; it does not run pmset and it does not prompt
-    /// (`-n`). The rule file itself is root:wheel 0440 and unreadable, so reading
-    /// it always made the app report "rule missing" even when the rule worked.
-    private static func isAllowed(_ command: [String], completion: @escaping (Bool) -> Void) {
-        ProcessRunner.run("/usr/bin/sudo", ["-n", "-l"] + command, timeout: 10) { result in
-            completion(result?.status == 0)
+    /// Parses `sudo -n -l` output to verify that `command` is explicitly covered by
+    /// a `NOPASSWD:` entry. Running `sudo -n -l <command>` is NOT enough because
+    /// `(ALL) ALL` makes `sudo -l <command>` exit 0 even when a password is required.
+    public static func isPasswordless(_ command: [String], in sudoListOutput: String) -> Bool {
+        let target = command.joined(separator: " ")
+        for rawLine in sudoListOutput.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.contains("NOPASSWD:") else { continue }
+            if line.contains(target) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func isAllowed(_ command: [String], completion: @escaping (Bool) -> Void) {
+        ProcessRunner.run("/usr/bin/sudo", ["-n", "-l"], timeout: 10) { result in
+            guard let result, result.status == 0 else {
+                completion(false)
+                return
+            }
+            completion(isPasswordless(command, in: result.stdout))
         }
     }
 
