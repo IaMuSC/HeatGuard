@@ -11,6 +11,7 @@ swiftc -O -swift-version 5 \
   Sources/PowerModels.swift \
   Sources/PowerBackend.swift \
   Sources/ProcessRunner.swift \
+  Sources/DisplayAwake.swift \
   Sources/OwnershipStore.swift \
   Sources/ScriptEscaping.swift \
   Sources/SudoersInstaller.swift \

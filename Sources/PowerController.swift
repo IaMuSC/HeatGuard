@@ -55,6 +55,11 @@ public final class PowerController {
     private let cpuSampler: CPUSampling
     private let temperatureSampler: TemperatureSampling
     private let lock = NSLock()
+    private let displayAwake = DisplayAwake()
+    /// Set when a heat or CPU cutoff turned sleep prevention off. Auto-resume waits
+    /// for the cooldown and for the readings to drop below the yellow thresholds.
+    private var resumeEligibleSince: Date?
+    private static let resumeCooldown: TimeInterval = 600
 
     private var backingReading = PowerReading()
     private var available = false
@@ -212,6 +217,33 @@ public final class PowerController {
         }
     }
 
+    /// Runs only while sleep prevention is off after a heat or CPU cutoff. It tries
+    /// one passwordless turn-on once the cooldown has passed and the readings are
+    /// below the yellow thresholds. It never asks for a password: without the
+    /// complete rule the attempt fails, and the warning says so.
+    private func maybeAutoResume(cpuBusy: Double?, temperatureC: Double?) {
+        lock.lock()
+        let since = resumeEligibleSince
+        lock.unlock()
+        let settings = Settings.current
+        guard let since, settings.autoResumeAfterCooldown else { return }
+        guard Date().timeIntervalSince(since) >= Self.resumeCooldown else { return }
+        let cpuCool = cpuBusy.map { $0 < Double(settings.yellowCPU) } ?? false
+        let temperatureCool = temperatureC.map { $0 < Double(settings.yellowTemperature) } ?? true
+        guard cpuCool && temperatureCool else { return }
+
+        // One attempt per cutoff, so a missing rule cannot cause repeated sudo calls.
+        lock.lock()
+        resumeEligibleSince = nil
+        lock.unlock()
+        enableSleep(allowPrompt: false) { [weak self] result in
+            guard let self else { return }
+            if case .failed = result {
+                self.setWarning(L("resume.failed"))
+            }
+        }
+    }
+
     private func updateReading(_ reading: PowerReading?) {
         lock.lock()
         if let reading {
@@ -221,6 +253,9 @@ public final class PowerController {
             available = false
         }
         lock.unlock()
+        if let reading {
+            displayAwake.setActive(reading.sleepDisabled)
+        }
     }
 
     private func markOwned(_ value: Bool, enabledAt: Date? = nil) {
@@ -335,11 +370,14 @@ public final class PowerController {
         }
     }
 
-    public func enableSleep(completion: @escaping (SetResult) -> Void) {
+    public func enableSleep(allowPrompt: Bool = true, completion: @escaping (SetResult) -> Void) {
         if !available {
             completion(.failed(L("error.readState")))
             return
         }
+        lock.lock()
+        resumeEligibleSince = nil
+        lock.unlock()
         if reading.sleepDisabled {
             if ownsSleepDisabled {
                 completion(.succeeded)
@@ -369,7 +407,7 @@ public final class PowerController {
                 return
             }
 
-            self.backend.setSleepDisabled(true, allowPrompt: true) { result in
+            self.backend.setSleepDisabled(true, allowPrompt: allowPrompt) { result in
                 self.finishEnable(result: result, record: record, completion: completion)
             }
         }
@@ -399,7 +437,7 @@ public final class PowerController {
             completion(result)
     }
 
-    public func disableSleep(manual: Bool, completion: @escaping (SetResult) -> Void) {
+    public func disableSleep(manual: Bool, reason: String? = nil, completion: @escaping (SetResult) -> Void) {
         guard available else {
             completion(.failed(L("error.readState")))
             return
@@ -433,6 +471,7 @@ public final class PowerController {
             guard let self else { return }
             switch result {
             case .succeeded:
+                Settings.recordStop(reason ?? (manual ? L("stop.manual") : L("stop.other")))
                 self.markTransition(false)
                 self.clearCurrentOrStaleOwnershipMarker()
                 self.updateReading(PowerReading(sleepDisabled: false,
@@ -583,6 +622,7 @@ public final class PowerController {
                     self.pendingAutoOff = false
                     self.level = .normal
                     self.lock.unlock()
+                    self.maybeAutoResume(cpuBusy: cpuBusy, temperatureC: temperature)
                     self.setWarning(nil)
                     completion?(CutoffDecision(alertLevel: .normal))
                 }
@@ -618,7 +658,7 @@ public final class PowerController {
         lock.unlock()
 
         if shouldRetry {
-            disableSleep(manual: false) { _ in
+            disableSleep(manual: false, reason: L("stop.retry")) { _ in
                 completion?(CutoffDecision(alertLevel: .red))
             }
             return
@@ -639,7 +679,17 @@ public final class PowerController {
         lock.unlock()
 
         if owned, decision.shouldAutoOff {
-            disableSleep(manual: false) { _ in
+            let heatOrLoad: Bool
+            switch decision.reason {
+            case .cpu?, .temperature?, .thermal?: heatOrLoad = true
+            default: heatOrLoad = false
+            }
+            disableSleep(manual: false, reason: decision.reason?.localizedDescription ?? L("stop.other")) { result in
+                if case .succeeded = result, heatOrLoad {
+                    self.lock.lock()
+                    self.resumeEligibleSince = Date()
+                    self.lock.unlock()
+                }
                 completion?(decision)
             }
         } else {

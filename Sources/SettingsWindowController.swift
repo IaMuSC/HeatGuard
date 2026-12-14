@@ -56,6 +56,10 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let ruleStatusLabel = NSTextField(labelWithString: "")
     private let ruleButton = NSButton(title: "", target: nil, action: nil)
 
+    private let autoResumeEnabled = NSButton(checkboxWithTitle: L("settings.autoResume"), target: nil, action: nil)
+    private let autoResumeHelp = NSTextField(wrappingLabelWithString: "")
+    private let lockScreenButton = NSButton(title: L("settings.lockScreen.open"), target: nil, action: nil)
+    private let lastStopLabel = NSTextField(wrappingLabelWithString: "")
     private let cpuCurrentLabel = NSTextField(labelWithString: "")
     private let temperatureCurrentLabel = NSTextField(labelWithString: "")
 
@@ -182,6 +186,12 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         for (index, option) in AutoOffOption.allCases.enumerated() {
             timerPopup.item(at: index)?.tag = option.rawValue
         }
+        lockScreenButton.bezelStyle = .rounded
+        lockScreenButton.target = self
+        lockScreenButton.action = #selector(openLockScreenSettings)
+        autoResumeHelp.font = NSFont.systemFont(ofSize: 11)
+        autoResumeHelp.textColor = .secondaryLabelColor
+        autoResumeHelp.preferredMaxLayoutWidth = 440
         batteryField.alignment = .right
         batteryField.widthAnchor.constraint(equalToConstant: 50).isActive = true
         batteryEnabled.target = self
@@ -200,6 +210,14 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             row([label(L("settings.autoTimer")), timerPopup]),
             row([batteryEnabled, batteryField, label("%")]),
             unpluggedEnabled,
+            divider(),
+            caption(L("settings.lockScreen.help")),
+            lockScreenButton,
+            divider(),
+            autoResumeEnabled,
+            autoResumeHelp,
+            divider(),
+            lastStopLabel,
         ])
     }
 
@@ -308,6 +326,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     func show() {
         loadFields(AppSettings.load())
         updateReadings()
+        updateLastStop()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
@@ -339,9 +358,22 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             gracePopup.selectItem(withTag: 120)
         }
 
+        autoResumeEnabled.state = settings.autoResumeAfterCooldown ? .on : .off
         notifyEnabled.state = settings.notificationsEnabled ? .on : .off
         updateRuleRow()
         updateEnablement()
+    }
+
+    private func updateLastStop() {
+        guard let stop = Settings.lastStop() else {
+            lastStopLabel.stringValue = L("settings.lastStop.none")
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        lastStopLabel.stringValue = L("settings.lastStop", formatter.string(from: stop.date), stop.reason)
+        lastStopLabel.font = NSFont.systemFont(ofSize: 11)
+        lastStopLabel.textColor = .secondaryLabelColor
     }
 
     private func updateReadings() {
@@ -367,6 +399,10 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         case .offOnly: ruleButton.title = L("settings.rule.upgrade")
         case .onAndOff: ruleButton.title = L("settings.rule.remove")
         }
+        // Auto-resume needs the complete rule; without it the checkbox is disabled.
+        let ready = ruleState == .onAndOff
+        autoResumeEnabled.isEnabled = ready
+        autoResumeHelp.stringValue = ready ? L("settings.autoResume.help") : L("settings.autoResume.needsRule")
     }
 
     @objc private func enablementChanged() {
@@ -407,6 +443,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         settings.autoTriggerEnabled = autoEnabled.state == .on
         settings.autoTriggerGraceSeconds = gracePopup.selectedTag()
         settings.notificationsEnabled = notifyEnabled.state == .on
+        settings.autoResumeAfterCooldown = autoResumeEnabled.state == .on
 
         // Presets first, then the custom entries kept from before; duplicates are dropped.
         var watched: [String] = []
@@ -443,6 +480,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     @objc private func resetDefaults() {
         loadFields(AppSettings())
         preservedCustomTokens = []
+    }
+
+    /// Opens System Settings at Lock Screen. Only the pane is opened; nothing is changed.
+    @objc private func openLockScreenSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func cancel() {

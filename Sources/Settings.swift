@@ -43,6 +43,9 @@ public struct AppSettings: Equatable {
     public var autoTriggerGraceSeconds: Int = 120
     /// Event notices (automatic on/off, safety cutoffs, timer). Failures always show.
     public var notificationsEnabled: Bool = true
+    /// After a heat or CPU cutoff, turn sleep prevention back on once things cool down.
+    /// Needs the complete passwordless rule, so it never asks for a password.
+    public var autoResumeAfterCooldown: Bool = false
 
     public init() {}
 
@@ -91,6 +94,7 @@ public enum Settings {
     public static let autoTriggerItemsKey = "autoTriggerItems"
     public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
+    public static let autoResumeAfterCooldownKey = "autoResumeAfterCooldown"
     public static let capybaraDisplayKey = "capybaraDisplay"
 
     public static func registerDefaults() {
@@ -109,6 +113,7 @@ public enum Settings {
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
             autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
+            autoResumeAfterCooldownKey: false,
             capybaraDisplayKey: CapybaraDisplayMode.menuBar.rawValue
         ]
         UserDefaults.standard.register(defaults: defaults)
@@ -136,6 +141,7 @@ public enum Settings {
         let grace = defaults.integer(forKey: autoTriggerGraceKey)
         settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
         settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
+        settings.autoResumeAfterCooldown = defaults.bool(forKey: autoResumeAfterCooldownKey)
         return settings.isValid ? settings : AppSettings()
     }
 
@@ -155,10 +161,30 @@ public enum Settings {
         defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
         defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
+        defaults.set(settings.autoResumeAfterCooldown, forKey: autoResumeAfterCooldownKey)
         defaults.set(settings.capybaraDisplay.rawValue, forKey: capybaraDisplayKey)
     }
 
     public static func reset() {
         save(AppSettings())
+    }
+
+    // MARK: - Last stop
+
+    private static let lastStopAtKey = "lastStopAt"
+    private static let lastStopReasonKey = "lastStopReason"
+
+    /// Only the most recent stop is kept: time and reason, shown in General.
+    public static func recordStop(_ reason: String, at date: Date = Date()) {
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastStopAtKey)
+        UserDefaults.standard.set(reason, forKey: lastStopReasonKey)
+    }
+
+    public static func lastStop() -> (date: Date, reason: String)? {
+        let defaults = UserDefaults.standard
+        guard let reason = defaults.string(forKey: lastStopReasonKey) else { return nil }
+        let seconds = defaults.double(forKey: lastStopAtKey)
+        guard seconds > 0 else { return nil }
+        return (Date(timeIntervalSince1970: seconds), reason)
     }
 }

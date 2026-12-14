@@ -458,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             triggerState.autoEnabled = false
             return
         }
-        controller.disableSleep(manual: false) { [weak self] result in
+        controller.disableSleep(manual: false, reason: L("stop.autoTrigger")) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
