@@ -323,7 +323,7 @@ public final class PowerController {
 
     // MARK: - Toggles
 
-    public func toggle(requireBiometrics: Bool = true, completion: @escaping (SetResult) -> Void) {
+    public func toggle(completion: @escaping (SetResult) -> Void) {
         if !available {
             completion(.failed(L("error.readState")))
             return
@@ -331,11 +331,11 @@ public final class PowerController {
         if reading.sleepDisabled {
             disableSleep(manual: true, completion: completion)
         } else {
-            enableSleep(requireBiometrics: requireBiometrics, completion: completion)
+            enableSleep(completion: completion)
         }
     }
 
-    public func enableSleep(requireBiometrics: Bool = true, completion: @escaping (SetResult) -> Void) {
+    public func enableSleep(completion: @escaping (SetResult) -> Void) {
         if !available {
             completion(.failed(L("error.readState")))
             return
@@ -369,9 +369,7 @@ public final class PowerController {
                 return
             }
 
-            self.backend.setSleepDisabled(true,
-                                          requireBiometrics: requireBiometrics,
-                                          allowPrompt: true) { result in
+            self.backend.setSleepDisabled(true, allowPrompt: true) { result in
                 self.finishEnable(result: result, record: record, completion: completion)
             }
         }

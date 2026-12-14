@@ -204,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func toggleSleep() {
-        controller.toggle(requireBiometrics: Settings.current.requireTouchIDToEnable) { [weak self] result in
+        controller.toggle { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
@@ -257,7 +257,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         }
         settingsWindow?.ruleState = ruleStatus ?? .none
+        settingsWindow?.onInstallRule = { [weak self] in self?.installPasswordlessRule() }
+        settingsWindow?.onRemoveRule = { [weak self] in self?.removePasswordlessRule() }
+        let status = controller.status()
+        settingsWindow?.currentCPU = status.cpuBusy
+        settingsWindow?.currentTemperature = status.temperatureC
         settingsWindow?.show()
+    }
+
+    /// Removing the rule makes every turn-on and turn-off ask for the password again,
+    /// so it is confirmed first.
+    @objc private func removePasswordlessRule() {
+        let alert = NSAlert()
+        alert.messageText = L("rule.remove.title")
+        alert.informativeText = L("rule.remove.message", SudoersInstaller.path)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: L("rule.remove.action"))
+        alert.addButton(withTitle: L("button.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        SudoersInstaller.uninstall { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    self.deliverNotice(L("notice.ruleRemoved"), body: "")
+                case .cancelled:
+                    self.showAlert(L("error.cancelled"), style: .informational)
+                case .failed(let message):
+                    self.deliverWarning(message, showDialog: true)
+                }
+                self.invalidateRuleStatus()
+                self.refreshRuleStatusIfNeeded()
+                self.refreshMenu()
+            }
+        }
     }
 
     /// Automatic turn-on is unattended, so it never asks for Touch ID. When the
@@ -399,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         // Unattended: never a Touch ID prompt. Without a rule that covers
         // turn-on this fails and is reported instead of prompting in the background.
-        controller.enableSleep(requireBiometrics: false) { [weak self] result in
+        controller.enableSleep { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {

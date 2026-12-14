@@ -10,7 +10,6 @@ swiftc -O -swift-version 5 \
   Sources/Settings.swift \
   Sources/PowerModels.swift \
   Sources/PowerBackend.swift \
-  Sources/TouchIDAuthenticator.swift \
   Sources/ProcessRunner.swift \
   Sources/OwnershipStore.swift \
   Sources/ScriptEscaping.swift \

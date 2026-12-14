@@ -160,6 +160,35 @@ public enum SudoersInstaller {
         }
     }
 
+    /// Removes the rule file, but only when it is clearly a HeatGuard rule.
+    /// The caller confirms with the user before this runs.
+    public static func uninstall(completion: @escaping (SetResult) -> Void) {
+        let target = ScriptEscaping.quoteShellArgument(path)
+        let shellCommand = """
+        set -eu
+        if [ -e \(target) ]; then
+          /usr/bin/grep -q 'disablesleep' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to remove a file that is not a HeatGuard rule' >&2; exit 1; }
+          /bin/rm -f \(target)
+        fi
+        """
+        let script = "do shell script \(ScriptEscaping.quoteAppleScriptString(shellCommand)) with administrator privileges"
+        ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
+            guard let result else {
+                completion(.failed(L("error.ruleRemove")))
+                return
+            }
+            if result.status == 0 {
+                completion(.succeeded)
+            } else if result.stderr.contains("-128") {
+                completion(.cancelled)
+            } else {
+                let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                let failure = message.isEmpty ? L("error.ruleRemove") : L("error.ruleRemove") + ": " + message
+                completion(.failed(failure))
+            }
+        }
+    }
+
     private static func writeValidatedTemporaryFile(_ content: String) -> URL? {
         let directory = FileManager.default.temporaryDirectory
         let url = directory.appendingPathComponent("heatguard-sudoers-\(UUID().uuidString)")

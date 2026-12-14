@@ -20,11 +20,9 @@ public enum SelfTest {
         testStatusIconMapping()
         testCapybaraModel()
         testSettingsLabelClarity()
-        testSettingsTouchIDDefault()
         testEnableRefreshesStatusIcon()
         testInFlightSampleCannotUndoEnable()
         testClosedStateKeepsCPUAndTemperature()
-        testAutomaticEnableDoesNotRequireTouchID()
         testMenuUpdatePolicy()
         testSafetyPolicy()
         testSponsorLinkRules()
@@ -292,25 +290,7 @@ public enum SelfTest {
             check(label != "自訂項目" && label != "Custom items",
                   "settings.auto.customLabel is still the unclear old label in \(language)")
 
-            let touchID = LocalizationTable.rawValue("settings.touchID", language: language)
-            check(!touchID.isEmpty && touchID != "settings.touchID", "settings.touchID must exist in \(language)")
-            let help = LocalizationTable.rawValue("settings.touchID.help", language: language)
-            check(!help.isEmpty && help != "settings.touchID.help",
-                  "settings.touchID.help must explain automatic turn-on in \(language)")
         }
-    }
-
-    private static func testSettingsTouchIDDefault() {
-        Settings.reset()
-        check(Settings.current.requireTouchIDToEnable == true,
-              "Touch ID on turn-on must be on by default")
-        var settings = Settings.current
-        settings.requireTouchIDToEnable = false
-        settings.save()
-        check(Settings.current.requireTouchIDToEnable == false, "Touch ID preference must persist")
-        check(AppSettings().requireTouchIDToEnable == true, "a default AppSettings must require Touch ID")
-        Settings.reset()
-        check(Settings.current.requireTouchIDToEnable == true, "reset must restore the Touch ID default")
     }
 
     /// An enable completion must leave the controller in the state that maps to
@@ -327,14 +307,12 @@ public enum SelfTest {
                                          temperatureSampler: fixedTemperature(40))
         let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
         check(bootstrap == .sleepDisabled, "scripted backend should bootstrap as off")
-        let enable = waitFor { completion in controller.enableSleep(requireBiometrics: true, completion: completion) }
+        let enable = waitFor { completion in controller.enableSleep(completion: completion) }
         check(enable == .succeeded, "scripted enable should succeed")
         let symbol = StatusIcon.appearance(for: controller.status()).symbolName
         check(symbol == StatusIcon.enabledSymbol,
               "an enable completion must map to the filled cup, got \(symbol)")
         check(controller.ownsSleepDisabled, "controller should own sleep after enable")
-        check(backend.biometricRequests.last?.required == true,
-              "manual enable must request Touch ID")
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
     }
 
@@ -373,7 +351,7 @@ public enum SelfTest {
         // Only now are reads held open, so exactly one is in flight.
         backend.holdsReads = true
         controller.sampleNow()
-        let enable = waitFor { completion in controller.enableSleep(requireBiometrics: false, completion: completion) }
+        let enable = waitFor { completion in controller.enableSleep(completion: completion) }
         check(enable == .succeeded, "scripted enable should succeed while a sample is open")
         let stale = backend.releasePendingReads()
         check(stale == 1, "the in-flight sample should still be running, released \(stale)")
@@ -390,31 +368,6 @@ public enum SelfTest {
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
     }
 
-    /// Automatic turn-on is unattended, so it must never ask for Touch ID.
-    private static func testAutomaticEnableDoesNotRequireTouchID() {
-        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
-        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
-        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
-        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
-                                         temperatureSampler: fixedTemperature(40))
-        _ = waitFor { completion in controller.bootstrap(completion: completion) }
-        let automatic = waitFor { completion in controller.enableSleep(requireBiometrics: false, completion: completion) }
-        check(automatic == .succeeded, "scripted automatic enable should succeed")
-        check(backend.biometricRequests.contains(where: { $0.enabled && $0.required == false }),
-              "automatic enable must not require Touch ID")
-        // Turn off, then enable through the manual path: that one does ask.
-        _ = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
-        _ = waitFor { completion in controller.enableSleep(requireBiometrics: true, completion: completion) }
-        check(backend.biometricRequests.last?.required == true, "manual enable must require Touch ID")
-        // Automatic turn-off stays prompt-free either way.
-        let off = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
-        check(off == .succeeded, "automatic turn-off should succeed")
-        check(backend.setCalls.last?.allowPrompt == false,
-              "automatic turn-off must not open an administrator prompt")
-        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
-    }
-
     /// A backend that can hold power reads open so a read still in flight when a
     /// local change completes can be delivered afterwards, exactly as it happens
     /// when `pmset -g` is slow.
@@ -427,7 +380,6 @@ public enum SelfTest {
         private var reads: [(PowerReading?, (PowerReading?) -> Void)] = []
         public var reading: PowerReading
         public var setCalls: [(enabled: Bool, allowPrompt: Bool)] = []
-        public var biometricRequests: [(enabled: Bool, required: Bool)] = []
         /// When true, `readPowerState` keeps the read open until
         /// `releasePendingReads()` is called.
         public var holdsReads = false
@@ -450,15 +402,7 @@ public enum SelfTest {
         public func setSleepDisabled(_ enabled: Bool,
                                      allowPrompt: Bool,
                                      completion: @escaping (SetResult) -> Void) {
-            setSleepDisabled(enabled, requireBiometrics: false, allowPrompt: allowPrompt, completion: completion)
-        }
-
-        public func setSleepDisabled(_ enabled: Bool,
-                                     requireBiometrics: Bool,
-                                     allowPrompt: Bool,
-                                     completion: @escaping (SetResult) -> Void) {
             lock.lock()
-            biometricRequests.append((enabled: enabled, required: requireBiometrics))
             setCalls.append((enabled: enabled, allowPrompt: allowPrompt))
             reading.sleepDisabled = enabled
             lock.unlock()

@@ -43,10 +43,6 @@ public struct AppSettings: Equatable {
     public var autoTriggerGraceSeconds: Int = 120
     /// Event notices (automatic on/off, safety cutoffs, timer). Failures always show.
     public var notificationsEnabled: Bool = true
-    /// Check Touch ID (password fallback) before a manual turn-on, so the
-    /// administrator-password dialog never opens for it. Automatic turn-on is
-    /// unattended and ignores this.
-    public var requireTouchIDToEnable: Bool = true
 
     public init() {}
 
@@ -95,7 +91,6 @@ public enum Settings {
     public static let autoTriggerItemsKey = "autoTriggerItems"
     public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
-    public static let requireTouchIDToEnableKey = "requireTouchIDToEnable"
     public static let capybaraDisplayKey = "capybaraDisplay"
 
     public static func registerDefaults() {
@@ -114,7 +109,6 @@ public enum Settings {
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
             autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
-            requireTouchIDToEnableKey: true,
             capybaraDisplayKey: CapybaraDisplayMode.menuBar.rawValue
         ]
         UserDefaults.standard.register(defaults: defaults)
@@ -142,8 +136,6 @@ public enum Settings {
         let grace = defaults.integer(forKey: autoTriggerGraceKey)
         settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
         settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
-        settings.requireTouchIDToEnable = defaults.object(forKey: requireTouchIDToEnableKey) as? Bool
-            ?? AppSettings().requireTouchIDToEnable
         return settings.isValid ? settings : AppSettings()
     }
 
@@ -163,7 +155,6 @@ public enum Settings {
         defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
         defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
-        defaults.set(settings.requireTouchIDToEnable, forKey: requireTouchIDToEnableKey)
         defaults.set(settings.capybaraDisplay.rawValue, forKey: capybaraDisplayKey)
     }
 
