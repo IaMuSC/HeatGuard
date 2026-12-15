@@ -25,7 +25,8 @@ public enum StatusIcon {
     public static func badge(for level: AlertLevel) -> String {
         switch level {
         case .normal: return ""
-        case .yellow: return " 🟡"
+        // Yellow is shown in the menu and Settings only; the menu-bar item stays as it is.
+        case .yellow: return ""
         case .red: return " 🔴"
         }
     }

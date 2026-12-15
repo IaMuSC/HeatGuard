@@ -63,8 +63,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let ruleStatusLabel = NSTextField(labelWithString: "")
     private let ruleButton = NSButton(title: "", target: nil, action: nil)
 
-    private let autoResumeEnabled = NSButton(checkboxWithTitle: L("settings.autoResume"), target: nil, action: nil)
-    private let autoResumeHelp = NSTextField(wrappingLabelWithString: "")
     private let launchAtLoginChecked = NSButton(checkboxWithTitle: L("settings.launchAtLogin"), target: nil, action: nil)
     private let autoTimerChecked = NSButton(checkboxWithTitle: L("settings.autoTimer"), target: nil, action: nil)
     private let lastStopLabel = NSTextField(wrappingLabelWithString: "")
@@ -205,9 +203,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         }
         autoTimerChecked.target = self
         autoTimerChecked.action = #selector(enablementChanged)
-        autoResumeHelp.font = NSFont.systemFont(ofSize: 11)
-        autoResumeHelp.textColor = .secondaryLabelColor
-        autoResumeHelp.preferredMaxLayoutWidth = 440
         batteryField.alignment = .right
         batteryField.widthAnchor.constraint(equalToConstant: 50).isActive = true
         batteryEnabled.target = self
@@ -231,9 +226,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             row([autoTimerChecked, timerPopup]),
             row([batteryEnabled, batteryField, label("%")]),
             unpluggedEnabled,
-            divider(),
-            autoResumeEnabled,
-            autoResumeHelp,
             divider(),
             lastStopLabel,
         ])
@@ -268,32 +260,40 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         ])
     }
 
-    /// Labels get a fixed width so every input starts at the same x position on every pane.
-    private let advancedLabelWidth: CGFloat = 230
-
     private func makeAdvancedPane() -> NSView {
         let defaults = AppSettings()
-        func thresholdRow(_ title: String, _ key: String, _ value: String) -> NSStackView {
-            row([fixedLabel(title), numberField(key), defaultLabel(value)])
+        let titles = [L("settings.cpuYellow"), L("settings.cpuRed"), L("settings.tempYellow"),
+                      L("settings.tempRed"), L("settings.samples")]
+        // Every input starts right after the longest label, so the column lines up tightly.
+        let labelWidth = titles.map { label($0).intrinsicContentSize.width }.max() ?? 0
+        func labelView(_ text: String) -> NSTextField {
+            let field = label(text)
+            field.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+            return field
+        }
+        func inputRow(_ title: String, _ key: String, _ value: String) -> NSStackView {
+            let stack = NSStackView(views: [labelView(title), numberField(key), defaultLabel(value)])
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 8
+            return stack
         }
         let spacer = NSView()
-        spacer.widthAnchor.constraint(equalToConstant: advancedLabelWidth).isActive = true
+        spacer.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        let reset = NSStackView(views: [spacer, resetThresholdsButton])
+        reset.orientation = .horizontal
+        reset.alignment = .centerY
+        reset.spacing = 8
         return pane([
             caption(L("settings.advanced.help")),
-            thresholdRow(L("settings.cpuYellow"), "yellowCPU", "\(defaults.yellowCPU)%"),
-            thresholdRow(L("settings.cpuRed"), "redCPU", "\(defaults.redCPU)%"),
-            thresholdRow(L("settings.tempYellow"), "yellowTemperature", "\(defaults.yellowTemperature)°C"),
-            thresholdRow(L("settings.tempRed"), "redTemperature", "\(defaults.redTemperature)°C"),
-            row([fixedLabel(L("settings.samples")), numberField("consecutiveSamples"), defaultLabel("\(defaults.consecutiveSamples)")]),
-            row([spacer, resetThresholdsButton]),
+            inputRow(titles[0], "yellowCPU", "\(defaults.yellowCPU)%"),
+            inputRow(titles[1], "redCPU", "\(defaults.redCPU)%"),
+            inputRow(titles[2], "yellowTemperature", "\(defaults.yellowTemperature)°C"),
+            inputRow(titles[3], "redTemperature", "\(defaults.redTemperature)°C"),
+            inputRow(titles[4], "consecutiveSamples", "\(defaults.consecutiveSamples)"),
+            reset,
             caption(L("settings.samples.help", String(intervalSeconds()), String(intervalSeconds()))),
         ])
-    }
-
-    private func fixedLabel(_ text: String) -> NSTextField {
-        let field = label(text)
-        field.widthAnchor.constraint(equalToConstant: advancedLabelWidth).isActive = true
-        return field
     }
 
     // MARK: - View helpers
@@ -405,7 +405,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let grace = [60, 120, 300, 600].min { abs($0 - settings.autoTriggerGraceSeconds) < abs($1 - settings.autoTriggerGraceSeconds) } ?? 120
         gracePopup.selectItem(withTag: grace)
 
-        autoResumeEnabled.state = settings.autoResumeAfterCooldown ? .on : .off
         notifyEnabled.state = settings.notificationsEnabled ? .on : .off
         updateRuleRow()
         updateEnablement()
@@ -436,10 +435,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private func updateRuleRow() {
         ruleStatusLabel.stringValue = L(ruleState.labelKey)
         ruleButton.title = L(ruleState == .onAndOff ? "settings.rule.remove" : "settings.rule.install")
-        // Auto-resume needs the complete rule; without it the checkbox is disabled.
-        let ready = ruleState == .onAndOff
-        autoResumeEnabled.isEnabled = ready
-        autoResumeHelp.stringValue = ready ? L("settings.autoResume.help") : L("settings.autoResume.needsRule")
     }
 
     @objc private func enablementChanged() {
@@ -487,8 +482,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         settings.autoTriggerTurnOff = autoOffChecked.state == .on
         settings.autoTriggerGraceSeconds = gracePopup.selectedTag()
         settings.notificationsEnabled = notifyEnabled.state == .on
-        // Auto-resume needs the complete rule; a saved "on" without it would only warn at each cutoff.
-        settings.autoResumeAfterCooldown = autoResumeEnabled.state == .on && ruleState == .onAndOff
 
         // Presets first, then the custom entries kept from before; duplicates are dropped.
         var watched: [String] = []

@@ -45,9 +45,6 @@ public struct AppSettings: Equatable {
     public var autoTriggerGraceSeconds: Int = 120
     /// Event notices (automatic on/off, safety cutoffs, timer). Failures always show.
     public var notificationsEnabled: Bool = true
-    /// After a heat or CPU cutoff, turn sleep prevention back on once things cool down.
-    /// Needs the complete passwordless rule, so it never asks for a password.
-    public var autoResumeAfterCooldown: Bool = false
 
     public init() {}
 
@@ -97,7 +94,6 @@ public enum Settings {
     public static let autoTriggerItemsKey = "autoTriggerItems"
     public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
-    public static let autoResumeAfterCooldownKey = "autoResumeAfterCooldown"
     public static let capybaraDisplayKey = "capybaraDisplay"
 
     public static func registerDefaults() {
@@ -117,7 +113,6 @@ public enum Settings {
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
             autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
-            autoResumeAfterCooldownKey: false,
             capybaraDisplayKey: CapybaraDisplayMode.both.rawValue
         ]
         UserDefaults.standard.register(defaults: defaults)
@@ -146,7 +141,6 @@ public enum Settings {
         let grace = defaults.integer(forKey: autoTriggerGraceKey)
         settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
         settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
-        settings.autoResumeAfterCooldown = defaults.bool(forKey: autoResumeAfterCooldownKey)
         return sanitized(settings)
     }
 
@@ -187,7 +181,6 @@ public enum Settings {
         defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
         defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
-        defaults.set(settings.autoResumeAfterCooldown, forKey: autoResumeAfterCooldownKey)
         defaults.set(settings.capybaraDisplay.rawValue, forKey: capybaraDisplayKey)
     }
 

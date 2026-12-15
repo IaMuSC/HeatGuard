@@ -20,8 +20,6 @@ enum CapybaraStyle: Equatable {
 /// frame and bobs. Asleep: the resting pose breathes slightly, and the desktop
 /// widget shows zzz that float up and fade. `phase` drives these small motions.
 enum CapybaraIcon {
-    /// Menu-bar poses for one walk cycle.
-    private static let menuBarCycle = ["bar_1", "bar_2"]
     /// Number of phases in the full playful animation loop (0.04s/phase = 14.4s @ 25fps).
     static let phaseCount = 360
     private static let zzzLoop = 48
@@ -95,17 +93,9 @@ enum CapybaraIcon {
 
     private static func choosePose(style: CapybaraStyle, frame: Int, sweatDrops: Int, sleeping: Bool,
                                    phase: Int, cpuTier: Int, clock: Double) -> Pose {
-        let breath = sin(Double(phase % zzzLoop) / Double(zzzLoop) * 2 * .pi)
-        let breathLift = CGFloat((breath + 1) / 2) * 0.022
 
         if style == .menuBar {
-            if sleeping {
-                return Pose(name: "bar_sleep", lift: breathLift, tilt: 0,
-                            overlayDrops: sweatDrops, music: false)
-            }
-            let bounce: CGFloat = frame % 2 == 0 ? 0.045 : 0.008
-            return Pose(name: menuBarCycle[frame % menuBarCycle.count], lift: bounce, tilt: 0,
-                        overlayDrops: sweatDrops, music: false)
+            return statusBarPose(sleeping: sleeping, sweatDrops: sweatDrops, cpuTier: cpuTier, frame: frame)
         }
 
         // Red (temperature or CPU) switches the Mac off, so the capybara lies down with a fever.
@@ -137,6 +127,25 @@ enum CapybaraIcon {
             return stretch
         }
         return wavePose(clock: clock, phase: phase)
+    }
+
+    /// Menu-bar state pictures (status_0 … status_9, from the small bar set). Each state
+    /// alternates between its two frames: sleep 3/4, normal 1/2, onsen 5/6, exercise 7/8, fever 9/0.
+    private static func statusBarPose(sleeping: Bool, sweatDrops: Int, cpuTier: Int, frame: Int) -> Pose {
+        let pair: (Int, Int)
+        if sleeping {
+            pair = (3, 4)
+        } else if sweatDrops >= 2 || cpuTier >= 2 {
+            pair = (9, 0)
+        } else if sweatDrops >= 1 {
+            pair = (5, 6)
+        } else if cpuTier >= 1 {
+            pair = (7, 8)
+        } else {
+            pair = (1, 2)
+        }
+        let index = frame % 2 == 0 ? pair.0 : pair.1
+        return Pose(name: "status_\(index)", lift: 0, tilt: 0, overlayDrops: 0, music: false)
     }
 
     /// Fever: fever_1 → fever_2 → fever_3 with smooth crossfade and steady posture.
