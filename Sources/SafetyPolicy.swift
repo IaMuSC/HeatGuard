@@ -22,16 +22,19 @@ public enum CutoffReason: Equatable {
     case unplugged
     case timer
 
-    public var localizedDescription: String {
+    /// Stable key stored for "last stop"; localized only when shown.
+    public var stopKey: String {
         switch self {
-        case .cpu: return L("reason.cpu")
-        case .temperature: return L("reason.temperature")
-        case .thermal: return L("reason.thermal")
-        case .battery: return L("reason.battery")
-        case .unplugged: return L("reason.unplugged")
-        case .timer: return L("reason.timer")
+        case .cpu: return "reason.cpu"
+        case .temperature: return "reason.temperature"
+        case .thermal: return "reason.thermal"
+        case .battery: return "reason.battery"
+        case .unplugged: return "reason.unplugged"
+        case .timer: return "reason.timer"
         }
     }
+
+    public var localizedDescription: String { L(stopKey) }
 }
 
 public struct CutoffDecision: Equatable {

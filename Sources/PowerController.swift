@@ -8,6 +8,22 @@ public enum BootstrapOutcome: Equatable {
     case unavailable
 }
 
+/// Whether auto-resume may turn sleep prevention back on after a heat or CPU
+/// cutoff. Kept pure so the rule can be tested without a clock or a Mac.
+public enum AutoResumePolicy {
+    public static let cooldown: TimeInterval = 600
+
+    public static func canResume(since: Date, now: Date, cpuBusy: Double?, temperatureC: Double?,
+                                 thermal: ThermalSeverity, settings: AppSettings) -> Bool {
+        guard now.timeIntervalSince(since) >= cooldown else { return false }
+        // Heat state is required even when no temperature sensor is available.
+        guard thermal <= .fair else { return false }
+        let cpuCool = cpuBusy.map { $0 < Double(settings.yellowCPU) } ?? false
+        let temperatureCool = temperatureC.map { $0 < Double(settings.yellowTemperature) } ?? true
+        return cpuCool && temperatureCool
+    }
+}
+
 public enum RestoreTrigger: CaseIterable {
     case quit
     case applicationWillTerminate
@@ -59,7 +75,6 @@ public final class PowerController {
     /// Set when a heat or CPU cutoff turned sleep prevention off. Auto-resume waits
     /// for the cooldown and for the readings to drop below the yellow thresholds.
     private var resumeEligibleSince: Date?
-    private static let resumeCooldown: TimeInterval = 600
 
     private var backingReading = PowerReading()
     private var available = false
@@ -225,12 +240,12 @@ public final class PowerController {
         lock.lock()
         let since = resumeEligibleSince
         lock.unlock()
+        guard let since else { return }
         let settings = Settings.current
-        guard let since, settings.autoResumeAfterCooldown else { return }
-        guard Date().timeIntervalSince(since) >= Self.resumeCooldown else { return }
-        let cpuCool = cpuBusy.map { $0 < Double(settings.yellowCPU) } ?? false
-        let temperatureCool = temperatureC.map { $0 < Double(settings.yellowTemperature) } ?? true
-        guard cpuCool && temperatureCool else { return }
+        guard settings.autoResumeAfterCooldown,
+              AutoResumePolicy.canResume(since: since, now: Date(), cpuBusy: cpuBusy,
+                                         temperatureC: temperatureC, thermal: reading.thermal,
+                                         settings: settings) else { return }
 
         // One attempt per cutoff, so a missing rule cannot cause repeated sudo calls.
         lock.lock()
@@ -471,7 +486,7 @@ public final class PowerController {
             guard let self else { return }
             switch result {
             case .succeeded:
-                Settings.recordStop(reason ?? (manual ? L("stop.manual") : L("stop.other")))
+                Settings.recordStop(reason ?? (manual ? "stop.manual" : "stop.other"))
                 self.markTransition(false)
                 self.clearCurrentOrStaleOwnershipMarker()
                 self.updateReading(PowerReading(sleepDisabled: false,
@@ -505,7 +520,6 @@ public final class PowerController {
     public func restoreIfOwned(for trigger: RestoreTrigger = .quit,
                                allowPrompt: Bool = true,
                                completion: @escaping (SetResult) -> Void) {
-        _ = trigger
         backend.readPowerState { [weak self] reading in
             guard let self else { return }
             self.updateReading(reading)
@@ -535,6 +549,7 @@ public final class PowerController {
                 guard let self else { return }
                 switch result {
                 case .succeeded:
+                    Settings.recordStop(trigger == .logoutOrShutdown ? "stop.logout" : "stop.quit")
                     self.markTransition(false)
                     self.clearCurrentOwnershipMarker()
                     self.updateReading(PowerReading(sleepDisabled: false,
@@ -658,7 +673,7 @@ public final class PowerController {
         lock.unlock()
 
         if shouldRetry {
-            disableSleep(manual: false, reason: L("stop.retry")) { _ in
+            disableSleep(manual: false, reason: "stop.retry") { _ in
                 completion?(CutoffDecision(alertLevel: .red))
             }
             return
@@ -684,7 +699,7 @@ public final class PowerController {
             case .cpu?, .temperature?, .thermal?: heatOrLoad = true
             default: heatOrLoad = false
             }
-            disableSleep(manual: false, reason: decision.reason?.localizedDescription ?? L("stop.other")) { result in
+            disableSleep(manual: false, reason: decision.reason?.stopKey ?? "stop.other") { result in
                 if case .succeeded = result, heatOrLoad {
                     self.lock.lock()
                     self.resumeEligibleSince = Date()

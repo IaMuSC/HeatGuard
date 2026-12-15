@@ -26,6 +26,8 @@ public enum SelfTest {
         testMenuUpdatePolicy()
         testSafetyPolicy()
         testSponsorLinkRules()
+        testAutoResumePolicy()
+        testDisplayAwakeAndLastStop()
         testAutoTriggerRules()
         testMacmonTemperatureParsing()
         testOwnershipStartTimeValidation()
@@ -449,7 +451,8 @@ public enum SelfTest {
         check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script lacks target path")
         check(script.contains("with administrator privileges"), "install script lacks administrator privileges")
         check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/install -m 0440 -o root -g wheel")
-              && script.contains("/usr/bin/grep -q 'disablesleep'"), "install script must validate and only replace a HeatGuard rule")
+              && script.contains("/usr/bin/grep -q 'NOPASSWD: /usr/bin/pmset -a disablesleep'"),
+              "install script must validate and only replace a HeatGuard rule")
     }
 
     private static func testSafetyPolicy() {
@@ -747,6 +750,41 @@ public enum SelfTest {
     }
 
     // MARK: - Sponsor link rules
+
+    /// Auto-resume needs the cooldown, a heat state of nominal or fair, and readings
+    /// below yellow. With no temperature sensor, the heat state alone is required.
+    private static func testAutoResumePolicy() {
+        let start = Date(timeIntervalSince1970: 0)
+        let settings = AppSettings()
+        let cooled = start.addingTimeInterval(AutoResumePolicy.cooldown)
+        func can(now: Date, cpu: Double? = 10, temp: Double? = 40, thermal: ThermalSeverity = .nominal) -> Bool {
+            AutoResumePolicy.canResume(since: start, now: now, cpuBusy: cpu, temperatureC: temp,
+                                       thermal: thermal, settings: settings)
+        }
+        check(can(now: cooled), "auto-resume must allow a cooled, nominal Mac")
+        check(!can(now: start.addingTimeInterval(60)), "auto-resume must wait for the cooldown")
+        check(!can(now: cooled, thermal: .serious), "auto-resume must not resume while thermal is serious")
+        check(!can(now: cooled, thermal: .critical), "auto-resume must not resume while thermal is critical")
+        check(can(now: cooled, thermal: .fair), "fair thermal state is allowed")
+        check(!can(now: cooled, cpu: 80), "auto-resume must wait for CPU below yellow")
+        check(!can(now: cooled, cpu: nil), "auto-resume must not resume without a CPU reading")
+        check(!can(now: cooled, temp: 70), "auto-resume must wait for temperature below yellow")
+        check(can(now: cooled, temp: nil), "without a temperature sensor, the thermal state alone decides")
+    }
+
+    /// The display-awake assertion must be idempotent, and the last-stop record must
+    /// round-trip the reason and time.
+    private static func testDisplayAwakeAndLastStop() {
+        let awake = DisplayAwake()
+        awake.setActive(true)
+        awake.setActive(true)
+        awake.setActive(false)
+        awake.setActive(false)
+        Settings.recordStop("selftest reason", at: Date(timeIntervalSince1970: 1_000))
+        let stop = Settings.lastStop()
+        check(stop?.reason == "selftest reason", "last stop must keep the reason")
+        check(stop?.date == Date(timeIntervalSince1970: 1_000), "last stop must keep the time")
+    }
 
     /// The sponsor entry must exist only when a real destination is configured,
     /// and must never open a scheme other than http/https.

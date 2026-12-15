@@ -174,7 +174,8 @@ public enum Settings {
     private static let lastStopAtKey = "lastStopAt"
     private static let lastStopReasonKey = "lastStopReason"
 
-    /// Only the most recent stop is kept: time and reason, shown in General.
+    /// Only the most recent stop is kept. `reason` is a localization key (for example
+    /// "stop.quit"), so the text follows the current language when it is shown.
     public static func recordStop(_ reason: String, at date: Date = Date()) {
         UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastStopAtKey)
         UserDefaults.standard.set(reason, forKey: lastStopReasonKey)

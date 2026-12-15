@@ -371,7 +371,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
-        lastStopLabel.stringValue = L("settings.lastStop", formatter.string(from: stop.date), stop.reason)
+        lastStopLabel.stringValue = L("settings.lastStop", formatter.string(from: stop.date), L(stop.reason))
         lastStopLabel.font = NSFont.systemFont(ofSize: 11)
         lastStopLabel.textColor = .secondaryLabelColor
     }

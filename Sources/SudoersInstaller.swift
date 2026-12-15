@@ -47,6 +47,18 @@ public enum SudoersInstaller {
         return "\(username) ALL=(root) NOPASSWD: \(commands.joined(separator: ", "))"
     }
 
+    /// The text every rule written by HeatGuard contains. Used to recognize our file.
+    private static let ruleMarker = "NOPASSWD: /usr/bin/pmset -a disablesleep"
+
+    /// Maps the result of an osascript admin command to a SetResult.
+    private static func osascriptResult(_ result: ProcessResult?, failureKey: String) -> SetResult {
+        guard let result else { return .failed(L(failureKey)) }
+        if result.status == 0 { return .succeeded }
+        if result.stderr.contains("-128") { return .cancelled }
+        let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failed(message.isEmpty ? L(failureKey) : L(failureKey) + ": " + message)
+    }
+
     public static func generateInstallScript(tempPath: String,
                                              username: String = NSUserName()) -> String? {
         guard let _ = rule(username: username) else { return nil }
@@ -59,7 +71,7 @@ public enum SudoersInstaller {
         set -eu
         /usr/sbin/visudo -cf \(temp)
         if [ -e \(target) ]; then
-          /usr/bin/grep -q 'disablesleep' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to replace a file that is not a HeatGuard rule' >&2; exit 1; }
+          /usr/bin/grep -q '\(ruleMarker)' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to replace a file that is not a HeatGuard rule' >&2; exit 1; }
         fi
         /usr/bin/install -m 0440 -o root -g wheel \(temp) \(target)
         /usr/sbin/visudo -cf \(target)
@@ -111,14 +123,6 @@ public enum SudoersInstaller {
         }
     }
 
-    /// Kept for callers that only need to know whether automatic turn-off works.
-    public static func isInstalled(username: String = NSUserName(),
-                                   completion: @escaping (Bool) -> Void) {
-        state(username: username) { state in
-            completion(state.allowsOff)
-        }
-    }
-
     public static func install(username: String = NSUserName(),
                                completion: @escaping (SetResult) -> Void) {
         guard let content = rule(username: username) else {
@@ -143,19 +147,7 @@ public enum SudoersInstaller {
             }
             ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
                 try? FileManager.default.removeItem(at: tempURL)
-                guard let result else {
-                    completion(.failed(L("error.ruleInstall")))
-                    return
-                }
-                if result.status == 0 {
-                    completion(.succeeded)
-                } else if result.stderr.contains("-128") {
-                    completion(.cancelled)
-                } else {
-                    let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let failure = message.isEmpty ? L("error.ruleInstall") : L("error.ruleInstall") + ": " + message
-                    completion(.failed(failure))
-                }
+                completion(osascriptResult(result, failureKey: "error.ruleInstall"))
             }
         }
     }
@@ -167,25 +159,13 @@ public enum SudoersInstaller {
         let shellCommand = """
         set -eu
         if [ -e \(target) ]; then
-          /usr/bin/grep -q 'disablesleep' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to remove a file that is not a HeatGuard rule' >&2; exit 1; }
+          /usr/bin/grep -q '\(ruleMarker)' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to remove a file that is not a HeatGuard rule' >&2; exit 1; }
           /bin/rm -f \(target)
         fi
         """
         let script = "do shell script \(ScriptEscaping.quoteAppleScriptString(shellCommand)) with administrator privileges"
         ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
-            guard let result else {
-                completion(.failed(L("error.ruleRemove")))
-                return
-            }
-            if result.status == 0 {
-                completion(.succeeded)
-            } else if result.stderr.contains("-128") {
-                completion(.cancelled)
-            } else {
-                let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                let failure = message.isEmpty ? L("error.ruleRemove") : L("error.ruleRemove") + ": " + message
-                completion(.failed(failure))
-            }
+            completion(osascriptResult(result, failureKey: "error.ruleRemove"))
         }
     }
 
