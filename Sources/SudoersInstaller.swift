@@ -15,9 +15,9 @@ public enum PasswordlessRuleState: Equatable {
     /// Localization key suffix for the Settings status line.
     public var labelKey: String {
         switch self {
-        case .none: return "settings.touchID.rule.none"
-        case .offOnly: return "settings.touchID.rule.offOnly"
-        case .onAndOff: return "settings.touchID.rule.onAndOff"
+        case .none: return "settings.rule.status.none"
+        case .offOnly: return "settings.rule.status.offOnly"
+        case .onAndOff: return "settings.rule.status.onAndOff"
         }
     }
 }

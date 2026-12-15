@@ -28,6 +28,7 @@ public enum SelfTest {
         testSponsorLinkRules()
         testAutoResumePolicy()
         testDisplayAwakeAndLastStop()
+        testSanitizedSettingsKeepValidValues()
         testAutoTriggerRules()
         testMacmonTemperatureParsing()
         testOwnershipStartTimeValidation()
@@ -149,7 +150,7 @@ public enum SelfTest {
               "allowed turn-on command is not the exact pmset invocation")
         if let rule = SudoersInstaller.rule(username: "tester") {
             check(rule.contains("/usr/bin/pmset -a disablesleep 1"),
-                  "the rule must allow turn-on so Touch ID can replace the password dialog")
+                  "the rule must allow turn-on so turning on needs no password")
             check(rule.contains(", /usr/bin/pmset -a disablesleep 0"),
                   "the rule must still allow turn-off")
             check(!rule.contains("*"), "the rule must not contain a wildcard")
@@ -187,9 +188,9 @@ public enum SelfTest {
         check(PasswordlessRuleState.onAndOff.allowsOff == true, "on+off rule must allow passwordless turn-off")
         check(PasswordlessRuleState.onAndOff.allowsOn == true, "on+off rule must allow passwordless turn-on")
         check(PasswordlessRuleState.onAndOff.needsUpgrade == false, "on+off rule needs no upgrade")
-        check(PasswordlessRuleState.none.labelKey == "settings.touchID.rule.none"
-              && PasswordlessRuleState.offOnly.labelKey == "settings.touchID.rule.offOnly"
-              && PasswordlessRuleState.onAndOff.labelKey == "settings.touchID.rule.onAndOff",
+        check(PasswordlessRuleState.none.labelKey == "settings.rule.status.none"
+              && PasswordlessRuleState.offOnly.labelKey == "settings.rule.status.offOnly"
+              && PasswordlessRuleState.onAndOff.labelKey == "settings.rule.status.onAndOff",
               "rule state labels must resolve in both languages")
         for state in [PasswordlessRuleState.none, .offOnly, .onAndOff] {
             for language in LocalizationTable.supportedLanguages {
@@ -772,6 +773,18 @@ public enum SelfTest {
         check(can(now: cooled, temp: nil), "without a temperature sensor, the thermal state alone decides")
     }
 
+    /// One bad stored value must reset only its own field, not every setting.
+    private static func testSanitizedSettingsKeepValidValues() {
+        var stored = AppSettings()
+        stored.yellowCPU = 60
+        stored.redCPU = 90
+        stored.autoOffMinutes = 999
+        let fixed = Settings.sanitized(stored)
+        check(fixed.yellowCPU == 60 && fixed.redCPU == 90, "valid CPU thresholds must survive")
+        check(fixed.autoOffMinutes == AppSettings().autoOffMinutes, "invalid timer must reset to its default")
+        check(fixed.isValid, "sanitized settings must be valid")
+    }
+
     /// The display-awake assertion must be idempotent, and the last-stop record must
     /// round-trip the reason and time.
     private static func testDisplayAwakeAndLastStop() {
@@ -841,7 +854,6 @@ public enum SelfTest {
         check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
                                          graceSeconds: grace, state: &state) == .none,
               "a failed or cancelled enable must not be repeated within the same run")
-        state.autoEnabled = true
         check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, now: t0.addingTimeInterval(40),
                                          graceSeconds: grace, state: &state) == .none,
               "an already-enabled session should not be enabled again")
@@ -863,7 +875,17 @@ public enum SelfTest {
               "a manual turn-off during a running trigger must not be overridden")
         check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, now: t0.addingTimeInterval(400),
                                          graceSeconds: grace, state: &manual) == .none,
-              "a session HeatGuard did not start must never be switched off by triggers")
+              "a session that is already off must not be switched off by triggers")
+        var quietManual = AutoTriggerState()
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(400),
+                                         graceSeconds: grace, state: &quietManual) == .none,
+              "a manual session no watched tool ran during must never be switched off")
+        var ranManual = AutoTriggerState()
+        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, now: t0,
+                                       graceSeconds: grace, state: &ranManual)
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(200),
+                                         graceSeconds: grace, state: &ranManual) == .disable,
+              "a manual session should turn off after a watched tool ran and the grace period passed")
 
         var restarted = AutoTriggerState()
         _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,

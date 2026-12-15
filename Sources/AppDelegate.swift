@@ -182,9 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
         let state = controller.status()
-        // Any path that ends sleep prevention (cutoff, timer, manual) clears the
-        // automatic-session flag, so a later trigger cannot act on it.
-        if !state.reading.sleepDisabled { triggerState.autoEnabled = false }
         if state.warning == nil { lastPresentedWarning = nil }
         if state.pendingAutoOff, let warning = state.warning {
             if warning != lastPresentedWarning {
@@ -209,8 +206,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard let self else { return }
                 switch result {
                 case .succeeded:
-                    // A manual change always hands the session back to the user.
-                    self.triggerState.autoEnabled = false
                     if self.controller.ownsSleepDisabled {
                         self.restartTimerOrWarn()
                         self.deliverNotice(L("notice.enabled"), body: "")
@@ -237,14 +232,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refreshMenu()
     }
 
-    @objc private func selectAutoOff(_ sender: NSMenuItem) {
-        var settings = Settings.current
-        settings.autoOffMinutes = sender.tag
-        Settings.save(settings)
-        restartTimerOrWarn()
-        refreshMenu()
-    }
-
     @objc private func openSettings() {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController()
@@ -259,9 +246,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         settingsWindow?.ruleState = ruleStatus ?? .none
         settingsWindow?.onInstallRule = { [weak self] in self?.installPasswordlessRule() }
         settingsWindow?.onRemoveRule = { [weak self] in self?.removePasswordlessRule() }
-        let status = controller.status()
-        settingsWindow?.currentCPU = status.cpuBusy
-        settingsWindow?.currentTemperature = status.temperatureC
+        settingsWindow?.onQuickInstallRule = { [weak self] in self?.installPasswordlessRule(showExplanation: false) }
+        settingsWindow?.launchAtLogin = SMAppService.mainApp.status == .enabled
+        settingsWindow?.onLaunchAtLoginChanged = { [weak self] enabled in self?.setLaunchAtLogin(enabled) }
         settingsWindow?.show()
     }
 
@@ -294,19 +281,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Automatic turn-on is unattended, so it never asks for Touch ID. When the
-    /// passwordless rule covers turn-on, `sudo -n` succeeds with no prompt.
-    @objc private func toggleLogin() {
+    private func setLaunchAtLogin(_ enabled: Bool) {
         do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
+            if enabled {
                 try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
             }
         } catch {
             deliverWarning(error.localizedDescription, showDialog: true)
         }
-        refreshMenu()
     }
 
     @objc private func showAbout() {
@@ -322,27 +306,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let url = SponsorLink.localDestination { NSWorkspace.shared.open(url) }
     }
 
-    @objc private func installPasswordlessRule() {
+    /// Installs or upgrades the rule. The administrator password dialog is the only
+    /// step the user confirms; the explanation sheet is skipped when they already pressed OK.
+    private func installPasswordlessRule(showExplanation: Bool = true) {
         guard let rule = SudoersInstaller.rule(username: NSUserName()) else {
             deliverWarning(L("error.ruleValidation"), showDialog: true)
             return
         }
-        // 1.1.x installed a rule that only allowed turn-off. Offer the upgrade
-        // explicitly instead of silently failing to install a different rule.
-        let upgradeNeeded = ruleStatus.map { $0.needsUpgrade } ?? true
-        let alert = NSAlert()
-        if upgradeNeeded {
-            alert.messageText = L("rule.upgrade.title")
-            alert.informativeText = L("rule.upgrade.message", SudoersInstaller.path, rule, SudoersInstaller.path)
-            alert.addButton(withTitle: L("rule.upgrade.action"))
-        } else {
-            alert.messageText = L("rule.explain.title")
-            alert.informativeText = L("rule.explain.message", SudoersInstaller.path, rule)
-            alert.addButton(withTitle: L("rule.explain.action"))
+        if showExplanation {
+            // 1.1.x installed a rule that only allowed turn-off. Offer the upgrade
+            // explicitly instead of silently failing to install a different rule.
+            let upgradeNeeded = ruleStatus.map { $0.needsUpgrade } ?? true
+            let alert = NSAlert()
+            if upgradeNeeded {
+                alert.messageText = L("rule.upgrade.title")
+                alert.informativeText = L("rule.upgrade.message", SudoersInstaller.path, rule, SudoersInstaller.path)
+                alert.addButton(withTitle: L("rule.upgrade.action"))
+            } else {
+                alert.messageText = L("rule.explain.title")
+                alert.informativeText = L("rule.explain.message", SudoersInstaller.path, rule)
+                alert.addButton(withTitle: L("rule.explain.action"))
+            }
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: L("button.cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: L("button.cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         SudoersInstaller.install(username: NSUserName()) { [weak self] result in
             DispatchQueue.main.async {
@@ -386,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func configureAutoTrigger() {
         let settings = Settings.current
-        guard settings.autoTriggerEnabled else {
+        guard settings.autoTriggerEnabled || settings.autoTriggerTurnOff else {
             // Turning the feature off stops watching. The current session, if any,
             // stays as it is and is no longer switched off automatically.
             triggerMonitor?.stop()
@@ -406,7 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func handleTrigger(active: Bool, matches: [String]) {
         let settings = Settings.current
-        guard settings.autoTriggerEnabled else { return }
+        guard settings.autoTriggerEnabled || settings.autoTriggerTurnOff else { return }
         lastTriggerMatches = matches
         let action = AutoTriggerPolicy.evaluate(active: active,
                                                 sleepDisabled: controller.reading.sleepDisabled,
@@ -415,8 +403,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                                 state: &triggerState)
         switch action {
         case .none: break
-        case .enable: beginAutoEnable(matches: matches)
-        case .disable: beginAutoDisable(graceSeconds: settings.autoTriggerGraceSeconds)
+        case .enable:
+            if settings.autoTriggerEnabled { beginAutoEnable(matches: matches) }
+        case .disable:
+            // Unchecked: the session stays on until the user, the timer or a cutoff ends it.
+            if settings.autoTriggerTurnOff {
+                beginAutoDisable(graceSeconds: settings.autoTriggerGraceSeconds)
+            }
         }
     }
 
@@ -431,14 +424,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             notifyEvent(L("auto.skipped"), body: blocker.localizedDescription)
             return
         }
-        // Unattended: never a Touch ID prompt. Without a rule that covers
+        // Unattended: never a password prompt. Without a rule that covers
         // turn-on this fails and is reported instead of prompting in the background.
-        controller.enableSleep { [weak self] result in
+        controller.enableSleep(allowPrompt: false) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case .succeeded:
-                    self.triggerState.autoEnabled = self.controller.ownsSleepDisabled
                     self.notifyEvent(L("auto.on"), body: L("auto.on.body", matches.joined(separator: ", ")))
                     self.sampleNow()
                 case .cancelled:
@@ -454,16 +446,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Automatic turn-off never prompts (`allowPrompt: false`), like the safety
     /// cutoffs; without the passwordless rule the failure is reported instead.
     private func beginAutoDisable(graceSeconds: Int) {
-        guard triggerState.autoEnabled, controller.ownsSleepDisabled else {
-            triggerState.autoEnabled = false
-            return
-        }
+        guard controller.ownsSleepDisabled else { return }
         controller.disableSleep(manual: false, reason: "stop.autoTrigger") { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case .succeeded:
-                    self.triggerState.autoEnabled = false
                     let minutes = max(1, graceSeconds / 60)
                     self.notifyEvent(L("auto.off"), body: L("auto.off.body", String(minutes)))
                     self.sampleNow()
@@ -792,16 +780,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let warning = state.warning {
             items.append(disabledItem(warning))
         }
-        if let ruleStatus {
-            let ruleKey: String
-            switch ruleStatus {
-            case .none: ruleKey = "notice.ruleMissing"
-            case .offOnly: ruleKey = "notice.ruleOffOnly"
-            case .onAndOff: ruleKey = "notice.ruleInstalled"
-            }
-            items.append(disabledItem(L(ruleKey)))
-        }
-        if Settings.current.autoTriggerEnabled {
+        if Settings.current.autoTriggerEnabled || Settings.current.autoTriggerTurnOff {
             let line = lastTriggerMatches.isEmpty
                 ? L("auto.menu.idle")
                 : L("auto.menu.active", lastTriggerMatches.joined(separator: ", "))
@@ -813,17 +792,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         toggle.target = self
         items.append(toggle)
 
-        let timerItem = NSMenuItem(title: L("menu.autoTimer"), action: nil, keyEquivalent: "")
-        let timerMenu = NSMenu()
-        for option in AutoOffOption.allCases {
-            let item = NSMenuItem(title: option.title, action: #selector(selectAutoOff(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = option.rawValue
-            if Settings.current.autoOffMinutes == option.rawValue { item.state = .on }
-            timerMenu.addItem(item)
-        }
-        timerItem.submenu = timerMenu
-        items.append(timerItem)
 
         let displayItem = NSMenuItem(title: L("capybara.display"), action: nil, keyEquivalent: "")
         let displayMenu = NSMenu()
@@ -840,13 +808,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let settings = NSMenuItem(title: L("menu.settings"), action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         items.append(settings)
-        let login = NSMenuItem(title: L("menu.settings.launch"), action: #selector(toggleLogin), keyEquivalent: "")
-        login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        items.append(login)
-        let rule = NSMenuItem(title: L(ruleMenuKey()), action: #selector(installPasswordlessRule), keyEquivalent: "")
-        rule.target = self
-        items.append(rule)
         let about = NSMenuItem(title: L("menu.about"), action: #selector(showAbout), keyEquivalent: "")
         about.target = self
         items.append(about)
@@ -903,14 +864,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         MenuUpdatePolicy.key(isSeparator: item.isSeparatorItem,
                              action: item.action.map { NSStringFromSelector($0) },
                              submenuItemCount: item.submenu?.items.count)
-    }
-
-    private func ruleMenuKey() -> String {
-        switch ruleStatus ?? .none {
-        case .offOnly: return "menu.settings.rule.upgrade"
-        case .onAndOff: return "menu.settings.rule.installed"
-        case .none: return "menu.settings.rule"
-        }
     }
 
     private func statusTitle(state: PowerStatus, owned: Bool) -> String {

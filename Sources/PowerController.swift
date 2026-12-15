@@ -269,7 +269,8 @@ public final class PowerController {
         }
         lock.unlock()
         if let reading {
-            displayAwake.setActive(reading.sleepDisabled)
+            // With the lid closed the display may dim as usual; it is held only while the lid is open.
+            displayAwake.setActive(reading.sleepDisabled && !LidState.isClosed())
         }
     }
 

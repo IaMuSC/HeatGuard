@@ -28,7 +28,7 @@ public struct AppSettings: Equatable {
     public var yellowTemperature: Int = 65
     public var redTemperature: Int = 80
     public var consecutiveSamples: Int = 3
-    public var capybaraDisplay: CapybaraDisplayMode = .menuBar
+    public var capybaraDisplay: CapybaraDisplayMode = .both
     public var batteryCutoffEnabled: Bool = true
     public var batteryCutoffPercent: Int = 20
     public var turnOffWhenUnplugged: Bool = false
@@ -37,6 +37,8 @@ public struct AppSettings: Equatable {
 
     /// Automatic on/off while a watched app or tool is running.
     public var autoTriggerEnabled: Bool = false
+    /// Automatic turn-off. Applies to a session HeatGuard holds once a watched tool has run and exited.
+    public var autoTriggerTurnOff: Bool = true
     /// Tokens from `TriggerItem.token`, e.g. `cli:claude`, `app:Cursor`.
     public var autoTriggerItems: [String] = TriggerPresets.defaultItems.map(\.token)
     /// How long after the last trigger exits before automatic turn-off.
@@ -91,6 +93,7 @@ public enum Settings {
     public static let autoOffMinutesKey = "autoOffMinutes"
     public static let sampleIntervalSecondsKey = "sampleIntervalSeconds"
     public static let autoTriggerEnabledKey = "autoTriggerEnabled"
+    public static let autoTriggerTurnOffKey = "autoTriggerTurnOff"
     public static let autoTriggerItemsKey = "autoTriggerItems"
     public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
@@ -110,11 +113,12 @@ public enum Settings {
             autoOffMinutesKey: 120,
             sampleIntervalSecondsKey: 30,
             autoTriggerEnabledKey: false,
+            autoTriggerTurnOffKey: true,
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
             autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
             autoResumeAfterCooldownKey: false,
-            capybaraDisplayKey: CapybaraDisplayMode.menuBar.rawValue
+            capybaraDisplayKey: CapybaraDisplayMode.both.rawValue
         ]
         UserDefaults.standard.register(defaults: defaults)
     }
@@ -128,13 +132,14 @@ public enum Settings {
         settings.yellowTemperature = defaults.integer(forKey: yellowTemperatureKey)
         settings.redTemperature = defaults.integer(forKey: redTemperatureKey)
         settings.consecutiveSamples = defaults.integer(forKey: samplesKey)
-        settings.capybaraDisplay = CapybaraDisplayMode(rawValue: defaults.integer(forKey: capybaraDisplayKey)) ?? .menuBar
+        settings.capybaraDisplay = CapybaraDisplayMode(rawValue: defaults.integer(forKey: capybaraDisplayKey)) ?? .both
         settings.batteryCutoffEnabled = defaults.bool(forKey: batteryCutoffEnabledKey)
         settings.batteryCutoffPercent = defaults.integer(forKey: batteryCutoffKey)
         settings.turnOffWhenUnplugged = defaults.bool(forKey: turnOffOnUnplugKey)
         settings.autoOffMinutes = defaults.integer(forKey: autoOffMinutesKey)
         settings.sampleIntervalSeconds = defaults.integer(forKey: sampleIntervalSecondsKey)
         settings.autoTriggerEnabled = defaults.bool(forKey: autoTriggerEnabledKey)
+        settings.autoTriggerTurnOff = defaults.bool(forKey: autoTriggerTurnOffKey)
         // Unknown or malformed tokens are dropped rather than invalidating every setting.
         let stored = defaults.stringArray(forKey: autoTriggerItemsKey) ?? []
         settings.autoTriggerItems = stored.compactMap { TriggerItem.parse($0)?.token }
@@ -142,7 +147,27 @@ public enum Settings {
         settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
         settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
         settings.autoResumeAfterCooldown = defaults.bool(forKey: autoResumeAfterCooldownKey)
-        return settings.isValid ? settings : AppSettings()
+        return sanitized(settings)
+    }
+
+    /// Resets only the fields that are out of range, so one bad value does not discard the rest.
+    static func sanitized(_ stored: AppSettings) -> AppSettings {
+        var s = stored
+        let d = AppSettings()
+        if !(1...100).contains(s.yellowCPU) || !(1...100).contains(s.redCPU) || s.yellowCPU >= s.redCPU {
+            s.yellowCPU = d.yellowCPU
+            s.redCPU = d.redCPU
+        }
+        if !(30...110).contains(s.yellowTemperature) || !(30...110).contains(s.redTemperature)
+            || s.yellowTemperature >= s.redTemperature {
+            s.yellowTemperature = d.yellowTemperature
+            s.redTemperature = d.redTemperature
+        }
+        if !(1...10).contains(s.consecutiveSamples) { s.consecutiveSamples = d.consecutiveSamples }
+        if !(1...100).contains(s.batteryCutoffPercent) { s.batteryCutoffPercent = d.batteryCutoffPercent }
+        if AutoOffOption(rawValue: s.autoOffMinutes) == nil { s.autoOffMinutes = d.autoOffMinutes }
+        if !(5...600).contains(s.sampleIntervalSeconds) { s.sampleIntervalSeconds = d.sampleIntervalSeconds }
+        return s
     }
 
     public static func save(_ settings: AppSettings) {
@@ -158,6 +183,7 @@ public enum Settings {
         defaults.set(settings.autoOffMinutes, forKey: autoOffMinutesKey)
         defaults.set(settings.sampleIntervalSeconds, forKey: sampleIntervalSecondsKey)
         defaults.set(settings.autoTriggerEnabled, forKey: autoTriggerEnabledKey)
+        defaults.set(settings.autoTriggerTurnOff, forKey: autoTriggerTurnOffKey)
         defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
         defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)

@@ -23,13 +23,16 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     var onInstallRule: (() -> Void)?
     /// Removes the rule. The app delegate confirms before doing so.
     var onRemoveRule: (() -> Void)?
+    /// Installs the rule when the user presses OK, without the explanation sheet.
+    var onQuickInstallRule: (() -> Void)?
+    /// Whether HeatGuard starts at login. Set by the app delegate before the window opens.
+    var launchAtLogin = false
+    /// Applied when the user presses OK and the checkbox differs from `launchAtLogin`.
+    var onLaunchAtLoginChanged: ((Bool) -> Void)?
     /// Refreshed by the app delegate when the window opens.
     var ruleState: PasswordlessRuleState = .none {
         didSet { updateRuleRow() }
     }
-    /// Latest sampled values, shown beside the advanced thresholds.
-    var currentCPU: Double?
-    var currentTemperature: Double?
 
     private let sidebar = NSTableView()
     private let paneContainer = NSView()
@@ -45,9 +48,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let timerPopup = NSPopUpButton()
 
     private let autoEnabled = NSButton(checkboxWithTitle: L("settings.auto.enable"), target: nil, action: nil)
-    private let cliChecked = NSButton(checkboxWithTitle: L("settings.auto.cli"), target: nil, action: nil)
-    private let cursorChecked = NSButton(checkboxWithTitle: L("settings.auto.cursor"), target: nil, action: nil)
+    private let autoOffChecked = NSButton(checkboxWithTitle: L("settings.auto.turnOff"), target: nil, action: nil)
+    private let claudeCodeChecked = NSButton(checkboxWithTitle: L("settings.auto.claudeCode"), target: nil, action: nil)
+    private let codexChecked = NSButton(checkboxWithTitle: L("settings.auto.codex"), target: nil, action: nil)
+    private let hermesChecked = NSButton(checkboxWithTitle: L("settings.auto.hermes"), target: nil, action: nil)
+    private let ollamaChecked = NSButton(checkboxWithTitle: L("settings.auto.ollama"), target: nil, action: nil)
     private let antigravityChecked = NSButton(checkboxWithTitle: L("settings.auto.antigravity"), target: nil, action: nil)
+    private let cursorChecked = NSButton(checkboxWithTitle: L("settings.auto.cursor"), target: nil, action: nil)
     private let windsurfChecked = NSButton(checkboxWithTitle: L("settings.auto.windsurf"), target: nil, action: nil)
     private let vscodeChecked = NSButton(checkboxWithTitle: L("settings.auto.vscode"), target: nil, action: nil)
     private let gracePopup = NSPopUpButton()
@@ -58,10 +65,11 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
     private let autoResumeEnabled = NSButton(checkboxWithTitle: L("settings.autoResume"), target: nil, action: nil)
     private let autoResumeHelp = NSTextField(wrappingLabelWithString: "")
-    private let lockScreenButton = NSButton(title: L("settings.lockScreen.open"), target: nil, action: nil)
+    private let launchAtLoginChecked = NSButton(checkboxWithTitle: L("settings.launchAtLogin"), target: nil, action: nil)
+    private let autoTimerChecked = NSButton(checkboxWithTitle: L("settings.autoTimer"), target: nil, action: nil)
     private let lastStopLabel = NSTextField(wrappingLabelWithString: "")
-    private let cpuCurrentLabel = NSTextField(labelWithString: "")
-    private let temperatureCurrentLabel = NSTextField(labelWithString: "")
+
+    private let resetThresholdsButton = NSButton(title: L("button.reset"), target: nil, action: nil)
 
     override init() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 470),
@@ -101,14 +109,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let horizontalDivider = NSBox()
         horizontalDivider.boxType = .separator
 
-        let reset = NSButton(title: L("button.reset"), target: self, action: #selector(resetDefaults))
         let cancel = NSButton(title: L("button.cancel"), target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
-        let save = NSButton(title: L("button.save"), target: self, action: #selector(saveSettings))
-        save.keyEquivalent = "\r"
+        let confirm = NSButton(title: L("button.confirm"), target: self, action: #selector(confirmSettings))
+        confirm.keyEquivalent = "\r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [reset, spacer, cancel, save])
+        let buttons = NSStackView(views: [spacer, cancel, confirm])
         buttons.orientation = .horizontal
         buttons.spacing = 8
 
@@ -164,9 +171,18 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     func numberOfRows(in tableView: NSTableView) -> Int { Pane.allCases.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSTableCellView()
         let label = NSTextField(labelWithString: Pane.allCases[row].title)
         label.lineBreakMode = .byTruncatingTail
-        return label
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -182,13 +198,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             gracePopup.addItem(withTitle: L("settings.auto.grace.\(seconds)"))
             gracePopup.lastItem?.tag = seconds
         }
-        timerPopup.addItems(withTitles: AutoOffOption.allCases.map { L("timer.\($0.rawValue)") })
-        for (index, option) in AutoOffOption.allCases.enumerated() {
-            timerPopup.item(at: index)?.tag = option.rawValue
+        // The timer is a checkbox plus a duration; "off" is the unchecked state.
+        for option in AutoOffOption.allCases where option != .off {
+            timerPopup.addItem(withTitle: option.title)
+            timerPopup.lastItem?.tag = option.rawValue
         }
-        lockScreenButton.bezelStyle = .rounded
-        lockScreenButton.target = self
-        lockScreenButton.action = #selector(openLockScreenSettings)
+        autoTimerChecked.target = self
+        autoTimerChecked.action = #selector(enablementChanged)
         autoResumeHelp.font = NSFont.systemFont(ofSize: 11)
         autoResumeHelp.textColor = .secondaryLabelColor
         autoResumeHelp.preferredMaxLayoutWidth = 440
@@ -198,21 +214,23 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         batteryEnabled.action = #selector(enablementChanged)
         autoEnabled.target = self
         autoEnabled.action = #selector(enablementChanged)
-        cliChecked.toolTip = "claude, codex, gemini, aider, cursor-agent, ollama"
         ruleButton.bezelStyle = .rounded
         ruleButton.target = self
         ruleButton.action = #selector(ruleButtonPressed)
-        autoChildren = [cliChecked, cursorChecked, antigravityChecked, windsurfChecked, vscodeChecked, gracePopup]
+        resetThresholdsButton.bezelStyle = .rounded
+        resetThresholdsButton.target = self
+        resetThresholdsButton.action = #selector(resetThresholds)
+        autoChildren = [claudeCodeChecked, codexChecked, hermesChecked, ollamaChecked,
+                        antigravityChecked, cursorChecked, windsurfChecked, vscodeChecked, gracePopup]
     }
 
     private func makeGeneralPane() -> NSView {
         pane([
-            row([label(L("settings.autoTimer")), timerPopup]),
+            launchAtLoginChecked,
+            divider(),
+            row([autoTimerChecked, timerPopup]),
             row([batteryEnabled, batteryField, label("%")]),
             unpluggedEnabled,
-            divider(),
-            caption(L("settings.lockScreen.help")),
-            lockScreenButton,
             divider(),
             autoResumeEnabled,
             autoResumeHelp,
@@ -222,13 +240,21 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     }
 
     private func makeAutoOpenPane() -> NSView {
+        // Two columns: AI command-line tools on the left, editors and apps on the right.
+        let grid = NSGridView(views: [
+            [claudeCodeChecked, antigravityChecked],
+            [codexChecked, cursorChecked],
+            [hermesChecked, windsurfChecked],
+            [ollamaChecked, vscodeChecked],
+        ])
+        grid.rowSpacing = 8
+        grid.columnSpacing = 24
         let grace = row([label(L("settings.auto.grace.prefix")), gracePopup, label(L("settings.auto.grace.suffix"))])
-        let children = indent(pane([cliChecked, cursorChecked, antigravityChecked, windsurfChecked, vscodeChecked, grace],
-                                   inset: 0))
         return pane([
             autoEnabled,
+            autoOffChecked,
             caption(L("settings.auto.help")),
-            children,
+            indent(pane([grid, grace], inset: 0)),
         ])
     }
 
@@ -242,25 +268,32 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         ])
     }
 
+    /// Labels get a fixed width so every input starts at the same x position on every pane.
+    private let advancedLabelWidth: CGFloat = 230
+
     private func makeAdvancedPane() -> NSView {
-        let samples = numberField("consecutiveSamples")
-        let grid = NSGridView(views: [
-            [label(L("settings.cpuYellow")), numberField("yellowCPU"), cpuCurrentLabel],
-            [label(L("settings.cpuRed")), numberField("redCPU"), NSView()],
-            [label(L("settings.tempYellow")), numberField("yellowTemperature"), temperatureCurrentLabel],
-            [label(L("settings.tempRed")), numberField("redTemperature"), NSView()],
-            [label(L("settings.samples")), samples, NSView()],
-        ])
-        grid.rowSpacing = 10
-        grid.columnSpacing = 12
         let defaults = AppSettings()
+        func thresholdRow(_ title: String, _ key: String, _ value: String) -> NSStackView {
+            row([fixedLabel(title), numberField(key), defaultLabel(value)])
+        }
+        let spacer = NSView()
+        spacer.widthAnchor.constraint(equalToConstant: advancedLabelWidth).isActive = true
         return pane([
             caption(L("settings.advanced.help")),
-            grid,
-            caption(L("settings.advanced.defaults", defaults.yellowCPU, defaults.redCPU,
-                      defaults.yellowTemperature, defaults.redTemperature)),
+            thresholdRow(L("settings.cpuYellow"), "yellowCPU", "\(defaults.yellowCPU)%"),
+            thresholdRow(L("settings.cpuRed"), "redCPU", "\(defaults.redCPU)%"),
+            thresholdRow(L("settings.tempYellow"), "yellowTemperature", "\(defaults.yellowTemperature)°C"),
+            thresholdRow(L("settings.tempRed"), "redTemperature", "\(defaults.redTemperature)°C"),
+            row([fixedLabel(L("settings.samples")), numberField("consecutiveSamples"), defaultLabel("\(defaults.consecutiveSamples)")]),
+            row([spacer, resetThresholdsButton]),
             caption(L("settings.samples.help", String(intervalSeconds()), String(intervalSeconds()))),
         ])
+    }
+
+    private func fixedLabel(_ text: String) -> NSTextField {
+        let field = label(text)
+        field.widthAnchor.constraint(equalToConstant: advancedLabelWidth).isActive = true
+        return field
     }
 
     // MARK: - View helpers
@@ -306,6 +339,14 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         return field
     }
 
+    /// The grey "預設 …" text shown beside an input.
+    private func defaultLabel(_ value: String) -> NSTextField {
+        let field = NSTextField(labelWithString: L("settings.default", value))
+        field.font = NSFont.systemFont(ofSize: 11)
+        field.textColor = .secondaryLabelColor
+        return field
+    }
+
     private func divider() -> NSBox {
         let box = NSBox()
         box.boxType = .separator
@@ -325,7 +366,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
     func show() {
         loadFields(AppSettings.load())
-        updateReadings()
         updateLastStop()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -340,23 +380,30 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         batteryField.stringValue = String(settings.batteryCutoffPercent)
         batteryEnabled.state = settings.batteryCutoffEnabled ? .on : .off
         unpluggedEnabled.state = settings.turnOffWhenUnplugged ? .on : .off
-        timerPopup.selectItem(withTag: settings.autoOffMinutes)
+        autoTimerChecked.state = settings.autoOffMinutes > 0 ? .on : .off
+        timerPopup.selectItem(withTag: settings.autoOffMinutes > 0 ? settings.autoOffMinutes : AppSettings().autoOffMinutes)
+        launchAtLoginChecked.state = launchAtLogin ? .on : .off
 
         autoEnabled.state = settings.autoTriggerEnabled ? .on : .off
+        autoOffChecked.state = settings.autoTriggerTurnOff ? .on : .off
         let watched = Set(settings.autoTriggerItems)
         func checkbox(_ group: [TriggerItem]) -> NSControl.StateValue {
             group.allSatisfy { watched.contains($0.token) } ? .on : .off
         }
-        cliChecked.state = checkbox(TriggerPresets.aiCLI)
-        cursorChecked.state = checkbox(TriggerPresets.cursor)
+        claudeCodeChecked.state = checkbox(TriggerPresets.claudeCode)
+        codexChecked.state = checkbox(TriggerPresets.codex)
+        hermesChecked.state = checkbox(TriggerPresets.hermes)
+        ollamaChecked.state = checkbox(TriggerPresets.ollama)
         antigravityChecked.state = checkbox(TriggerPresets.antigravity)
+        cursorChecked.state = checkbox(TriggerPresets.cursor)
         windsurfChecked.state = checkbox(TriggerPresets.windsurf)
         vscodeChecked.state = checkbox(TriggerPresets.vscode)
         let presetTokens = Set(TriggerPresets.all.map(\.token))
-        preservedCustomTokens = settings.autoTriggerItems.filter { !presetTokens.contains($0) }
-        if !gracePopup.selectItem(withTag: settings.autoTriggerGraceSeconds) {
-            gracePopup.selectItem(withTag: 120)
-        }
+        let retired = TriggerPresets.retiredTokens
+        preservedCustomTokens = settings.autoTriggerItems.filter { !presetTokens.contains($0) && !retired.contains($0) }
+        // Show the nearest offered value, so what is shown is exactly what gets saved.
+        let grace = [60, 120, 300, 600].min { abs($0 - settings.autoTriggerGraceSeconds) < abs($1 - settings.autoTriggerGraceSeconds) } ?? 120
+        gracePopup.selectItem(withTag: grace)
 
         autoResumeEnabled.state = settings.autoResumeAfterCooldown ? .on : .off
         notifyEnabled.state = settings.notificationsEnabled ? .on : .off
@@ -376,29 +423,19 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         lastStopLabel.textColor = .secondaryLabelColor
     }
 
-    private func updateReadings() {
-        let unavailable = L("settings.advanced.unavailable")
-        cpuCurrentLabel.stringValue = L("settings.advanced.current",
-                                        currentCPU.map { String(format: "%.0f%%", $0) } ?? unavailable)
-        temperatureCurrentLabel.stringValue = L("settings.advanced.current",
-                                                currentTemperature.map { String(format: "%.0f°C", $0) } ?? unavailable)
-    }
-
     /// Battery % is only editable while its checkbox is on; the watch list and
-    /// grace period are only editable while auto-open is on.
+    /// grace period are only editable while either automatic option is on.
     private func updateEnablement() {
         batteryField.isEnabled = batteryEnabled.state == .on
-        let autoOn = autoEnabled.state == .on
-        autoChildren.forEach { $0.isEnabled = autoOn }
+        timerPopup.isEnabled = autoTimerChecked.state == .on
+        let watching = autoEnabled.state == .on || autoOffChecked.state == .on
+        autoChildren.forEach { $0.isEnabled = watching }
     }
 
+    /// One button: install when the rule is missing or off-only, remove once it is complete.
     private func updateRuleRow() {
         ruleStatusLabel.stringValue = L(ruleState.labelKey)
-        switch ruleState {
-        case .none: ruleButton.title = L("settings.rule.install")
-        case .offOnly: ruleButton.title = L("settings.rule.upgrade")
-        case .onAndOff: ruleButton.title = L("settings.rule.remove")
-        }
+        ruleButton.title = L(ruleState == .onAndOff ? "settings.rule.remove" : "settings.rule.install")
         // Auto-resume needs the complete rule; without it the checkbox is disabled.
         let ready = ruleState == .onAndOff
         autoResumeEnabled.isEnabled = ready
@@ -417,7 +454,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         }
     }
 
-    @objc private func saveSettings() {
+    @objc private func confirmSettings() {
+        save(installIfNeeded: true)
+    }
+
+    /// Saves the form. OK also installs the passwordless permission when it is not
+    /// complete yet; the administrator password dialog is the only prompt.
+    private func save(installIfNeeded: Bool) {
         func integer(_ key: String) -> Int? {
             Int(fields[key]?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
@@ -439,23 +482,28 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         settings.batteryCutoffPercent = batteryCutoffPercent
         settings.batteryCutoffEnabled = batteryEnabled.state == .on
         settings.turnOffWhenUnplugged = unpluggedEnabled.state == .on
-        settings.autoOffMinutes = timerPopup.selectedTag()
+        settings.autoOffMinutes = autoTimerChecked.state == .on ? timerPopup.selectedTag() : 0
         settings.autoTriggerEnabled = autoEnabled.state == .on
+        settings.autoTriggerTurnOff = autoOffChecked.state == .on
         settings.autoTriggerGraceSeconds = gracePopup.selectedTag()
         settings.notificationsEnabled = notifyEnabled.state == .on
-        settings.autoResumeAfterCooldown = autoResumeEnabled.state == .on
+        // Auto-resume needs the complete rule; a saved "on" without it would only warn at each cutoff.
+        settings.autoResumeAfterCooldown = autoResumeEnabled.state == .on && ruleState == .onAndOff
 
         // Presets first, then the custom entries kept from before; duplicates are dropped.
         var watched: [String] = []
-        if cliChecked.state == .on { watched += TriggerPresets.aiCLI.map(\.token) }
-        if cursorChecked.state == .on { watched += TriggerPresets.cursor.map(\.token) }
+        if claudeCodeChecked.state == .on { watched += TriggerPresets.claudeCode.map(\.token) }
+        if codexChecked.state == .on { watched += TriggerPresets.codex.map(\.token) }
+        if hermesChecked.state == .on { watched += TriggerPresets.hermes.map(\.token) }
+        if ollamaChecked.state == .on { watched += TriggerPresets.ollama.map(\.token) }
         if antigravityChecked.state == .on { watched += TriggerPresets.antigravity.map(\.token) }
+        if cursorChecked.state == .on { watched += TriggerPresets.cursor.map(\.token) }
         if windsurfChecked.state == .on { watched += TriggerPresets.windsurf.map(\.token) }
         if vscodeChecked.state == .on { watched += TriggerPresets.vscode.map(\.token) }
         watched += preservedCustomTokens
         var seen = Set<String>()
         settings.autoTriggerItems = watched.filter { seen.insert($0).inserted }
-        if settings.autoTriggerEnabled && settings.autoTriggerItems.isEmpty {
+        if (settings.autoTriggerEnabled || settings.autoTriggerTurnOff) && settings.autoTriggerItems.isEmpty {
             showValidationError(L("settings.auto.empty"))
             return
         }
@@ -464,9 +512,15 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             showValidationError(validationError)
             return
         }
+        if (launchAtLoginChecked.state == .on) != launchAtLogin {
+            onLaunchAtLoginChanged?(launchAtLoginChecked.state == .on)
+        }
         settings.save()
         onSave?(settings)
         window.orderOut(nil)
+        if installIfNeeded, ruleState != .onAndOff {
+            onQuickInstallRule?()
+        }
     }
 
     private func showValidationError(_ message: String) {
@@ -477,16 +531,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         alert.runModal()
     }
 
-    @objc private func resetDefaults() {
-        loadFields(AppSettings())
-        preservedCustomTokens = []
-    }
-
-    /// Opens System Settings at Lock Screen. Only the pane is opened; nothing is changed.
-    @objc private func openLockScreenSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension") {
-            NSWorkspace.shared.open(url)
-        }
+    /// Puts the four threshold fields back to their defaults. Nothing is saved until 儲存.
+    @objc private func resetThresholds() {
+        let defaults = AppSettings()
+        fields["yellowCPU"]?.stringValue = String(defaults.yellowCPU)
+        fields["redCPU"]?.stringValue = String(defaults.redCPU)
+        fields["yellowTemperature"]?.stringValue = String(defaults.yellowTemperature)
+        fields["redTemperature"]?.stringValue = String(defaults.redTemperature)
     }
 
     @objc private func cancel() {

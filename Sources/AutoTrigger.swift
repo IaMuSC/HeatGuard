@@ -46,10 +46,14 @@ public enum TriggerItem: Equatable, Hashable {
 /// Named groups shown as checkboxes in Settings. Anything else the user types
 /// goes into the custom field and is stored as a plain token.
 public enum TriggerPresets {
-    public static let aiCLI: [TriggerItem] = [
-        .cli("claude"), .cli("codex"), .cli("gemini"), .cli("aider"),
-        .cli("cursor-agent"), .cli("ollama"),
-    ]
+    public static let claudeCode: [TriggerItem] = [.app("Claude"), .cli("claude")]
+    public static let codex: [TriggerItem] = [.app("Codex"), .cli("codex")]
+    public static let hermes: [TriggerItem] = [.app("Hermes"), .cli("hermes")]
+    public static let ollama: [TriggerItem] = [.app("Ollama"), .cli("ollama")]
+    public static let aiCLI: [TriggerItem] = claudeCode + codex + hermes + ollama
+    /// Tokens from earlier releases that are no longer offered; dropped when settings are saved.
+    public static let retiredTokens: Set<String> = Set(
+        [TriggerItem.cli("gemini"), .cli("aider"), .cli("cursor-agent")].map(\.token))
     public static let cursor: [TriggerItem] = [.app("Cursor")]
     public static let antigravity: [TriggerItem] = [.app("Antigravity")]
     public static let windsurf: [TriggerItem] = [.app("Windsurf")]
@@ -61,15 +65,13 @@ public enum TriggerPresets {
     public static var all: [TriggerItem] { aiCLI + cursor + antigravity + windsurf + vscode }
 }
 
-/// Per-session bookkeeping for automatic on/off. It is not persisted: after a
-/// relaunch HeatGuard only turns sleep off for a session it started itself.
+/// Per-run bookkeeping for automatic on/off. It is not persisted: after a
+/// relaunch the trigger only acts on sessions that start after that point.
 public struct AutoTriggerState: Equatable {
     /// Whether any trigger was running at the previous evaluation.
     public var wasActive = false
-    /// Last evaluation at which a trigger was running.
+    /// Last evaluation at which a trigger was running while sleep prevention was on.
     public var lastActiveAt: Date?
-    /// True only while HeatGuard itself turned sleep prevention on.
-    public var autoEnabled = false
     /// Set once an enable was attempted for the current active run, so a
     /// cancelled password prompt is not repeated every poll.
     public var attemptedForRun = false
@@ -86,8 +88,9 @@ public enum AutoTriggerAction: Equatable {
 public enum AutoTriggerPolicy {
     /// Decides what one poll should do. Enabling needs a rising edge (nothing
     /// running -> something running) so a manual "off" is never overridden while
-    /// the trigger keeps running. Disabling needs the trigger to have been gone
-    /// for the whole grace period and needs HeatGuard to own the session.
+    /// the trigger keeps running. Disabling needs sleep prevention on, a watched
+    /// tool that ran while it was on, and that tool gone for the whole grace period.
+    /// A session that no watched tool ran during is never switched off.
     public static func evaluate(active: Bool,
                                 sleepDisabled: Bool,
                                 now: Date,
@@ -98,7 +101,7 @@ public enum AutoTriggerPolicy {
                 state.attemptedForRun = false
             }
             state.wasActive = true
-            state.lastActiveAt = now
+            state.lastActiveAt = sleepDisabled ? now : nil
             if !sleepDisabled && !state.attemptedForRun {
                 state.attemptedForRun = true
                 return .enable
@@ -107,7 +110,10 @@ public enum AutoTriggerPolicy {
         }
 
         state.wasActive = false
-        guard state.autoEnabled, let lastActiveAt = state.lastActiveAt else { return .none }
+        guard sleepDisabled, let lastActiveAt = state.lastActiveAt else {
+            state.lastActiveAt = nil
+            return .none
+        }
         if now.timeIntervalSince(lastActiveAt) >= Double(graceSeconds) {
             return .disable
         }
