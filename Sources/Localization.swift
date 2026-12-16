@@ -18,16 +18,32 @@ public enum LocalizationTable {
             || language.hasPrefix("zh-mo")
     }
 
-    public static var currentLanguageName: String {
-        isTraditionalChinese ? "zh-Hant" : "en"
+    /// The language picked in Settings: "" follows the system, otherwise one of `supportedLanguages`.
+    public static var languageOverride: String {
+        get { UserDefaults.standard.string(forKey: "appLanguage") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "appLanguage") }
     }
 
-    public static let supportedLanguages = ["zh-Hant", "en"]
+    public static var currentLanguageName: String {
+        if supportedLanguages.contains(languageOverride) { return languageOverride }
+        if isTraditionalChinese { return "zh-Hant" }
+        if preferredLanguage.hasPrefix("ja") { return "ja" }
+        if preferredLanguage.hasPrefix("ko") { return "ko" }
+        return "en"
+    }
+
+    public static let supportedLanguages = ["zh-Hant", "en", "ja", "ko"]
 
     /// The unformatted string for one language. Used by the self-test, which
-    /// must check both tables rather than only the current locale.
+    /// must check every table rather than only the current locale.
     public static func rawValue(_ key: String, language: String) -> String {
-        let value = language == "zh-Hant" ? zh[key] : en[key]
+        let value: String?
+        switch language {
+        case "zh-Hant": value = zh[key]
+        case "ja": value = ja[key]
+        case "ko": value = ko[key]
+        default: value = en[key]
+        }
         return value ?? key
     }
 
@@ -209,7 +225,10 @@ public enum LocalizationTable {
         "rule.remove.action": "移除",
         "notice.ruleRemoved": "免密碼權限已移除",
         "error.ruleRemove": "無法移除免密碼權限",
-        "rule.explain.confirm.message": "安裝需要在跳出的 AppleScript 對話框中輸入管理員密碼。"
+        "rule.explain.confirm.message": "安裝需要在跳出的 AppleScript 對話框中輸入管理員密碼。",
+        "settings.language": "語言",
+        "settings.language.system": "跟隨系統",
+        "settings.language.restart": "變更語言後，需重新啟動 App 才會完整套用。"
     ]
 
     private static let en: [String: String] = [
@@ -390,7 +409,10 @@ public enum LocalizationTable {
         "rule.remove.action": "Remove",
         "notice.ruleRemoved": "Passwordless permission removed",
         "error.ruleRemove": "Could not remove the passwordless permission",
-        "rule.explain.confirm.message": "Installing requires your administrator password in the AppleScript prompt."
+        "rule.explain.confirm.message": "Installing requires your administrator password in the AppleScript prompt.",
+        "settings.language": "Language",
+        "settings.language.system": "Follow system",
+        "settings.language.restart": "Restart the app to fully apply a language change."
     ]
 
     public static func text(_ key: String, _ arguments: CustomStringConvertible...) -> String {
@@ -408,17 +430,29 @@ public enum LocalizationTable {
     }
 
     private static var table: [String: String] {
-        isTraditionalChinese ? zh : en
+        rawTable(for: currentLanguageName)
     }
 
-    /// Returns keys missing from either localization table. Used by the self-test.
+    private static func rawTable(for language: String) -> [String: String] {
+        switch language {
+        case "zh-Hant": return zh
+        case "ja": return ja
+        case "ko": return ko
+        default: return en
+        }
+    }
+
+    /// Returns keys that differ from the zh table in any language. Used by the self-test.
     public static func missingKeys() -> [String] {
         var missing: [String] = []
-        for key in zh.keys where en[key] == nil {
-            missing.append(key)
-        }
-        for key in en.keys where zh[key] == nil {
-            missing.append(key)
+        for language in supportedLanguages {
+            let table = rawTable(for: language)
+            for key in zh.keys where table[key] == nil {
+                missing.append("\(language):\(key)")
+            }
+            for key in table.keys where zh[key] == nil {
+                missing.append("\(language):\(key)")
+            }
         }
         return missing.sorted()
     }

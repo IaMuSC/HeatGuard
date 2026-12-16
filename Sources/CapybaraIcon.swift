@@ -27,12 +27,12 @@ enum CapybaraIcon {
     private static var artwork: [String: CGImage] = [:]
     private static let cache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 450
+        c.countLimit = 1000
         return c
     }()
 
     /// `clock` is seconds since the app started (desktop scenes run on it: fever cycle, onsen,
-    /// barbell reps, the 3-minute switch between heat and lifting, and the 60-second stretch).
+    /// barbell reps, the 25-second switch between heat and lifting, and the 60-second stretch).
     static func image(frame: Int, sweatDrops: Int, sleeping: Bool, style: CapybaraStyle,
                       phase: Int = 0, cpuBusy: Double = 0, clock: Double = 0) -> NSImage {
         let f = ((frame % CapybaraModel.frameCount) + CapybaraModel.frameCount) % CapybaraModel.frameCount
@@ -114,10 +114,10 @@ enum CapybaraIcon {
                         overlayDrops: 0, music: false)
         }
 
-        // Awake. Heat and CPU load both yellow: they take turns every 3 minutes.
+        // Awake. Heat and CPU load both yellow: they take turns every 25 seconds.
         let hot = sweatDrops >= 1
         let busy = cpuTier >= 1
-        if hot && (!busy || Int(clock / 180) % 2 == 0) {
+        if hot && (!busy || Int(clock / 25) % 2 == 0) {
             return onsenPose(red: sweatDrops >= 2, clock: clock)
         }
         if busy {
@@ -144,7 +144,9 @@ enum CapybaraIcon {
         } else {
             pair = (1, 2)
         }
-        let index = frame % 2 == 0 ? pair.0 : pair.1
+        // Onsen frames 5 and 6 differ a lot, so they swap every two ticks instead of every tick (less flicker, still moves).
+        let index = pair == (5, 6) ? (frame / 2 % 2 == 0 ? pair.0 : pair.1)
+                                   : (frame % 2 == 0 ? pair.0 : pair.1)
         return Pose(name: "status_\(index)", lift: 0, tilt: 0, overlayDrops: 0, music: false)
     }
 
@@ -273,7 +275,7 @@ enum CapybaraIcon {
             // Barbell frames: measured on the body only (the plates reach lower and would move the hips).
             "lift_rest": 484, "lift_drop": 484, "lift_bounce": 484,
             "lift_grab": 484, "lift_pull": 484, "lift_top1": 484, "lift_top2": 484,
-            "stretch_up": 485, "stretch": 484, "stretch_down": 483,
+            "stretch_up": 483, "stretch": 483, "stretch_down": 483,
             "fever_1": 482, "fever_2": 482, "fever_3": 482,
             "k_drop": 487, "k_surprise": 487, "k_paw": 487, "k_nose_hold": 476,
             "k_on_nose_noorange": 484, "k_head_up_noorange": 484,

@@ -7,6 +7,7 @@ swiftc -O -swift-version 5 \
   -module-cache-path build/tests/ModuleCache \
   -o build/tests/HeatGuardTests \
   Sources/Localization.swift \
+  Sources/LocalizationJaKo.swift \
   Sources/Settings.swift \
   Sources/PowerModels.swift \
   Sources/PowerBackend.swift \

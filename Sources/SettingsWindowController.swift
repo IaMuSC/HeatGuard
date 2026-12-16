@@ -46,6 +46,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let batteryField = NSTextField(string: "")
     private let unpluggedEnabled = NSButton(checkboxWithTitle: L("settings.unplug"), target: nil, action: nil)
     private let timerPopup = NSPopUpButton()
+    private let languagePopup = NSPopUpButton()
+    /// Tag order matches `languageChoices`; tag 0 means follow the system language.
+    private let languageChoices = ["", "zh-Hant", "en", "ja", "ko"]
 
     private let autoEnabled = NSButton(checkboxWithTitle: L("settings.auto.enable"), target: nil, action: nil)
     private let autoOffChecked = NSButton(checkboxWithTitle: L("settings.auto.turnOff"), target: nil, action: nil)
@@ -196,6 +199,11 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             gracePopup.addItem(withTitle: L("settings.auto.grace.\(seconds)"))
             gracePopup.lastItem?.tag = seconds
         }
+        // Language names are shown in their own script, so they stay readable whatever the UI language is.
+        for (tag, title) in [(0, L("settings.language.system")), (1, "繁體中文"), (2, "English"), (3, "日本語"), (4, "한국어")] {
+            languagePopup.addItem(withTitle: title)
+            languagePopup.lastItem?.tag = tag
+        }
         // The timer is a checkbox plus a duration; "off" is the unchecked state.
         for option in AutoOffOption.allCases where option != .off {
             timerPopup.addItem(withTitle: option.title)
@@ -221,6 +229,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
 
     private func makeGeneralPane() -> NSView {
         pane([
+            row([label(L("settings.language")), languagePopup]),
+            caption(L("settings.language.restart")),
             launchAtLoginChecked,
             divider(),
             row([autoTimerChecked, timerPopup]),
@@ -383,6 +393,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         autoTimerChecked.state = settings.autoOffMinutes > 0 ? .on : .off
         timerPopup.selectItem(withTag: settings.autoOffMinutes > 0 ? settings.autoOffMinutes : AppSettings().autoOffMinutes)
         launchAtLoginChecked.state = launchAtLogin ? .on : .off
+        let savedLanguage = LocalizationTable.languageOverride
+        languagePopup.selectItem(withTag: languageChoices.firstIndex(of: savedLanguage) ?? 0)
 
         autoEnabled.state = settings.autoTriggerEnabled ? .on : .off
         autoOffChecked.state = settings.autoTriggerTurnOff ? .on : .off
@@ -509,6 +521,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             onLaunchAtLoginChanged?(launchAtLoginChecked.state == .on)
         }
         settings.save()
+        LocalizationTable.languageOverride = languageChoices[languagePopup.selectedTag()]
         onSave?(settings)
         window.orderOut(nil)
         if installIfNeeded, ruleState != .onAndOff {
