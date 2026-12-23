@@ -4,6 +4,8 @@
 
 合蓋不睡是 macOS 選單列 app。你手動開啟後，它會停用系統睡眠，讓 Mac 合上螢幕後仍可繼續執行工作；同時監看 CPU、溫度（可取得時）、熱狀態與電池，到達安全條件時會恢復睡眠。
 
+> **沒有免密碼權限時**，過熱、CPU、電池等安全截止都無法自動恢復睡眠。請先安裝免密碼權限，並且不要把正在執行的電腦放進包包。
+
 ## 系統需求
 
 - macOS 13 以上。
@@ -40,6 +42,8 @@
 截止條件無法預測硬體溫度，也不保證避免損壞。合上螢幕放進包包前，請先確認睡眠已恢復；持續運作可能造成過熱與電池耗盡。
 
 **截止後不會自動重新開啟**：安全截止或計時結束後，合蓋不睡不會自動恢復運作，需要你再手動開啟。
+
+沒有免密碼權限時，以上安全截止都無法自動恢復睡眠。手動開啟時會先跳出警告，你可以選擇安裝權限、仍要開啟或取消。
 
 ## 自動開啟與關閉
 
@@ -111,14 +115,6 @@
 
 下載位置：[GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases)
 
-### Homebrew（自架 tap，尚未建立）
-
-```bash
-brew install --cask IaMuSC/tap/heatguard
-```
-
-此指令需要先建立 tap 倉庫 `IaMuSC/homebrew-tap` 並放入 cask 檔。官方 homebrew-cask 不接受未公證的 app，所以這只適用於自架 tap。tap 建立前請使用 ZIP 或 DMG。
-
 ## 公益捐款
 
 選單列的「公益捐款：芒草心慈善協會」會用預設瀏覽器開啟 [芒草心慈善協會](https://www.homelesstaiwan.org/) 的官網。
@@ -126,19 +122,31 @@ brew install --cask IaMuSC/tap/heatguard
 - HeatGuard 只是一個連結，**不收取任何費用、不經手任何捐款**，也不知道誰有捐款。
 - 捐款直接在該協會的網站上進行，依協會的說明辦理。
 
-贊助入口（Ko-fi、歐付寶）目前仍隱藏；HeatGuard 所有功能都免費，贊助純屬自願，不會解鎖任何功能。
-
 ## 隱私
 
-HeatGuard 不蒐集個人資料，也不會主動連線。唯一的網路連線是「檢查更新」時讀取 GitHub 的最新發行資訊；關閉自動檢查後，只有你手動按設定中的更新圖示時才會連線。
+HeatGuard 不蒐集個人資料。唯一的網路連線是「檢查更新」：預設每天最多連線 GitHub 一次，讀取最新發行資訊，可在設定中關閉。關閉後，只有你手動按設定中的更新圖示時才會連線。
+
+## 當機復原（選用）
+
+若 HeatGuard 當機或被強制結束，睡眠可能停留在關閉狀態。可以安裝當機復原工具：在原始碼資料夾執行 `bash scripts/install-watchdog.sh`（不需要密碼）。它每 60 秒檢查一次，發現 HeatGuard 已不在、卻留有保持清醒的紀錄時，會嘗試恢復睡眠。恢復睡眠需要免密碼權限。ZIP 與 DMG 不含此腳本，需先下載原始碼。
+
+## AI 工具
+
+給 AI 代理使用的說明在 `skills/heatguard-agent/SKILL.md`，包括安裝、檢查、移除與測試的指令。其中規定代理不得替你開啟睡眠或安裝權限。
 
 ## 解除安裝
 
 1. 在選單關閉合蓋不睡，並取消開機時自動啟動。
-2. 若安裝過免密碼權限，依上方「解除安裝與升級」移除 `/etc/sudoers.d/heat-guard-off`。
-3. 將 `HeatGuard.app` 移到垃圾桶。
+2. 有原始碼：在原始碼資料夾執行 `sudo bash scripts/uninstall.sh`。它會先恢復睡眠，再移除免密碼規則與當機復原工具。
+3. 沒有原始碼但安裝過當機復原工具：
 
-設定檔與狀態檔位於 `~/Library/Application Support/HeatGuard/` 與使用者偏好設定中，可自行刪除。
+   ```bash
+   launchctl bootout gui/$(id -u)/com.heatguard.watchdog
+   rm ~/Library/LaunchAgents/com.heatguard.watchdog.plist
+   rm ~/Library/Application\ Support/HeatGuard/heatguard-watchdog.sh
+   ```
+
+4. 將 `HeatGuard.app` 移到垃圾桶。
 
 ## 從原始碼建置
 

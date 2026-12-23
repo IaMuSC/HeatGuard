@@ -15,7 +15,10 @@ fi
 
 # Restore normal sleep first, while the rule still exists, so nothing is left
 # in the disabled state after the rule is gone.
-if pmset -g | grep -q 'SleepDisabled[[:space:]]*1'; then
+# Read the state into a variable first: a failed read must stop the script here,
+# not look like "sleep is normal" and continue to remove the rule.
+STATE="$(/usr/bin/pmset -g)" || { echo "Could not read the sleep state with pmset -g. Nothing was removed." >&2; exit 1; }
+if printf '%s\n' "$STATE" | grep -q 'SleepDisabled[[:space:]]*1'; then
   /usr/bin/pmset -a disablesleep 0
   echo "Restored normal sleep (SleepDisabled 0)."
 fi

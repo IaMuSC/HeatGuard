@@ -4,6 +4,8 @@
 
 HeatGuard is a menu-bar app for macOS. After you turn it on by hand, it stops system sleep so the Mac keeps working with the lid closed. It also watches CPU load, temperature (when available), thermal state, and battery, and restores sleep when a safety condition is reached.
 
+> **Without the passwordless rule**, safety cutoffs such as overheating, CPU load, and low battery cannot restore sleep automatically. Install the rule first, and do not put a running Mac in a bag.
+
 ## Requirements
 
 - macOS 13 or later.
@@ -40,6 +42,8 @@ This release is ad-hoc signed and **not notarized by Apple**, so macOS may block
 The cutoffs cannot predict hardware temperature or guarantee protection. Before you put a closed Mac in a bag, make sure sleep is back on and the Mac is asleep. Continued operation can cause overheating and drain the battery.
 
 **No automatic resume after a cutoff.** After a safety cutoff or a timer stop, HeatGuard does not turn itself back on. Turn it on again by hand.
+
+Without the passwordless rule, none of the cutoffs above can restore sleep automatically. Turning on by hand shows a warning first: you can install the permission, turn on anyway, or cancel.
 
 ## Automatic on and off
 
@@ -112,14 +116,6 @@ Click **Cancel** there and nothing changes. Only **Install** leads to the admini
 
 Downloads: [GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases)
 
-### Homebrew (own tap, not created yet)
-
-```bash
-brew install --cask IaMuSC/tap/heatguard
-```
-
-This needs the tap repository `IaMuSC/homebrew-tap` with the cask file in it. The official homebrew-cask does not accept unnotarized apps, so this route is only for a self-hosted tap. Until the tap exists, use the ZIP or DMG.
-
 ## Charity donation
 
 The menu item **Donate to charity: Homeless Taiwan (芒草心)** opens the official site of [芒草心慈善協會 Homeless Taiwan](https://www.homelesstaiwan.org/) in your default browser.
@@ -127,19 +123,31 @@ The menu item **Donate to charity: Homeless Taiwan (芒草心)** opens the offic
 - HeatGuard only contains this link. It **collects no money, handles no donations, and does not know who donates**.
 - Donations are made directly on that organization's website, following its instructions.
 
-The sponsor entries (Ko-fi, 歐付寶) are still hidden. All HeatGuard features are free; sponsoring is optional and unlocks nothing.
-
 ## Privacy
 
-HeatGuard collects no personal data and makes no network connection of its own, except one: the update check reads the latest release information from GitHub. With automatic checks off, that connection happens only when you click the update icon in Settings → General.
+HeatGuard collects no personal data. The only network connection is the update check: by default it reads the latest release information from GitHub at most once a day. You can turn this off in Settings. With it off, the connection happens only when you click the update icon in Settings.
+
+## Crash recovery (optional)
+
+If HeatGuard crashes or is force-quit, sleep can stay off. You can install the crash-recovery agent from the source folder with `bash scripts/install-watchdog.sh` (no password needed). Every 60 seconds it checks whether HeatGuard is gone while a record that holds sleep remains, and then tries to restore sleep. Restoring sleep needs the passwordless rule. The ZIP and DMG do not include this script; download the source first.
+
+## AI tools
+
+Instructions for AI agents are in `skills/heatguard-agent/SKILL.md`. They cover installing, checking, removing, and testing, and state that an agent must not turn sleep on or install the permission for you.
 
 ## Uninstalling
 
-1. Turn off sleep prevention in the menu, and turn off launch at login.
-2. If you installed the passwordless rule, remove `/etc/sudoers.d/heat-guard-off` as described above.
-3. Move `HeatGuard.app` to the Trash.
+1. In the menu, turn off sleep prevention and turn off launch at login.
+2. If you have the source: in the source folder, run `sudo bash scripts/uninstall.sh`. It restores sleep first, then removes the passwordless rule and the crash-recovery agent.
+3. If you installed the crash-recovery agent but do not have the source:
 
-Preferences are stored in the user defaults. The state file is in `~/Library/Application Support/HeatGuard/`. Both can be deleted by hand.
+   ```bash
+   launchctl bootout gui/$(id -u)/com.heatguard.watchdog
+   rm ~/Library/LaunchAgents/com.heatguard.watchdog.plist
+   rm ~/Library/Application\ Support/HeatGuard/heatguard-watchdog.sh
+   ```
+
+4. Move `HeatGuard.app` to the Trash.
 
 ## Build from source
 

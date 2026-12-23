@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here.
 
+## [1.1.4] - 2026-12-24
+
+### Security
+
+- Fixed the install step of the passwordless rule. Before, the rule text was written to a temporary file that any program running as the same user could change, and root read that file after the administrator password was entered. Root now writes the rule text directly into the install script and creates its own temporary file inside `/etc/sudoers.d`, checks it with `visudo`, and moves it into place. Nothing the user can write is read during installation.
+  - This needed malware already running as your user, and it could only act during the moment you entered the administrator password to install the rule. It did not affect normal use.
+
+### Changed
+
+- Turning sleep on by hand without the complete rule (turn-on and turn-off) now shows a warning first: safety cutoffs cannot restore sleep unattended. The window offers 安裝權限…, 仍要開啟, and 取消. Nothing is turned on until you choose.
+- While sleep is held and the rule does not allow passwordless turn-off, the menu shows 「⚠️ 安全自動關閉未啟用」.
+- After a failed automatic turn-off, HeatGuard retries only once the rule allows passwordless turn-off. Without the rule it does not retry or ask for a password.
+- `scripts/uninstall.sh` stops if it cannot read the sleep state, instead of continuing to remove the rule.
+- Info.plist lists the four languages (`CFBundleLocalizations`).
+
+### Removed
+
+- `HANDOFF.md` from the repository, and an ignore rule so it is not added again.
+- Personal names from the public files and the localization review sheet.
+
 ## [1.1.3] - 2026-12-23
 
 ### Added

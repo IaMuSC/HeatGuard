@@ -11,7 +11,7 @@
 # The URL and homepage point at IaMuSC/HeatGuard, the account that hosts
 # the release assets.
 cask "heatguard" do
-  version "1.1.3"
+  version "1.1.4"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SH"
 
   url "https://github.com/IaMuSC/HeatGuard/releases/download/v#{version}/HeatGuard-#{version}.zip"
