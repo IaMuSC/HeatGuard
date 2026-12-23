@@ -75,6 +75,7 @@ public final class PowerController {
     private var enabledAt: Date?
     /// Set when the user turns the auto-off timer off for this session only. Cleared with the session.
     private var timerSuspended = false
+    private var passwordlessOffAllowed = false
     /// Set by the app from the passwordless rule. The auto-off timer runs only while this
     /// is true, so an incomplete or unknown rule starts no countdown and asks no timer
     /// question. Safety cutoffs do not depend on it.
@@ -126,6 +127,14 @@ public final class PowerController {
         let value = owned
         lock.unlock()
         return value
+    }
+
+    /// Whether the passwordless rule allows turning sleep off without a password.
+    /// The app sets this from the rule state; it gates retries after a failed automatic turn-off.
+    public func setPasswordlessOffAllowed(_ allowed: Bool) {
+        lock.lock()
+        passwordlessOffAllowed = allowed
+        lock.unlock()
     }
 
     /// Whether the auto-off timer may run. The app sets this from the complete passwordless rule.
@@ -691,9 +700,11 @@ public final class PowerController {
         }
 
         lock.lock()
-        // After one failed automatic turn-off, no further automatic attempts: each
-        // would fail the same way without a password. The user restores sleep from the menu.
-        let autoOffFailed = pendingAutoOff && owned
+        // After one failed automatic turn-off, no further automatic attempts while the
+        // rule still lacks passwordless turn-off: each would fail the same way. Once the
+        // rule allows it, the next sample retries.
+        let autoOffFailed = owned && !SafetyRulePolicy.mayRetryAutoOff(pendingFailure: pendingAutoOff,
+                                                                       offAllowed: passwordlessOffAllowed)
         let enabledAt = (timerSuspended || !timerRuleAllowed) ? nil : self.enabledAt
         let settings = Settings.current
         lock.unlock()

@@ -42,6 +42,7 @@ public enum SelfTest {
         testInFlightSampleCannotUndoEnable()
         testClosedStateKeepsCPUAndTemperature()
         testMenuUpdatePolicy()
+        testSafetyRulePolicy()
         testSafetyPolicy()
         testSponsorLinkRules()
         testDisplayAwakeAndLastStop()
@@ -206,12 +207,14 @@ public enum SelfTest {
         } else {
             check(false, "rule generation failed for a valid account name")
         }
-        if let script = SudoersInstaller.generateInstallScript(tempPath: "/tmp/x.sudoers", username: "tester") {
+        if let script = SudoersInstaller.generateInstallScript(username: "tester") {
             check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script does not target heat-guard-off")
             check(!script.contains("heatguard-off"), "install script still references the old filename")
         } else {
             check(false, "install script generation failed for a valid account name")
         }
+        check(SudoersInstaller.generateInstallScript(username: "bad name;rm") == nil,
+              "an invalid account name must not produce an install script")
     }
 
     /// Rule states: an off-only 1.1.x rule must be offered an upgrade, and a
@@ -469,6 +472,34 @@ public enum SelfTest {
         }
     }
 
+    /// Passwordless-rule decisions: the warning before a manual turn-on, the retry gate
+    /// after a failed automatic turn-off, and the persistent menu notice.
+    private static func testSafetyRulePolicy() {
+        // Warn before turning on unless the rule allows passwordless turn-off.
+        check(SafetyRulePolicy.needsManualEnableWarning(ruleState: nil), "an unchecked rule must be treated as missing")
+        check(SafetyRulePolicy.needsManualEnableWarning(ruleState: PasswordlessRuleState.none), "no rule must warn")
+        check(!SafetyRulePolicy.needsManualEnableWarning(ruleState: .offOnly), "turn-off-only rule allows cutoffs, no warning")
+        check(!SafetyRulePolicy.needsManualEnableWarning(ruleState: .onAndOff), "complete rule must not warn")
+
+        // Failure without permission: no further automatic attempts.
+        check(SafetyRulePolicy.mayRetryAutoOff(pendingFailure: false, offAllowed: false), "no failure means no block")
+        check(!SafetyRulePolicy.mayRetryAutoOff(pendingFailure: true, offAllowed: false),
+              "a failed automatic turn-off must not be retried without the rule")
+        // Permission granted afterwards: the next sample may retry.
+        check(SafetyRulePolicy.mayRetryAutoOff(pendingFailure: true, offAllowed: true),
+              "after the rule allows turn-off, the next sample must retry")
+
+        // Persistent menu notice while sleep is held.
+        check(SafetyRulePolicy.showsCutoffsDisabledNotice(sleepPrevented: true, ruleState: PasswordlessRuleState.none),
+              "held sleep without the rule must show the notice")
+        check(SafetyRulePolicy.showsCutoffsDisabledNotice(sleepPrevented: true, ruleState: nil),
+              "held sleep with an unchecked rule must show the notice")
+        check(!SafetyRulePolicy.showsCutoffsDisabledNotice(sleepPrevented: true, ruleState: .onAndOff),
+              "complete rule must hide the notice")
+        check(!SafetyRulePolicy.showsCutoffsDisabledNotice(sleepPrevented: false, ruleState: PasswordlessRuleState.none),
+              "no notice when sleep is not held")
+    }
+
     private static func testMenuUpdatePolicy() {
         let keysA = ["action:none", "separator", "action:toggleSleep:"]
         let keysB = ["action:none", "action:toggleSleep:"]
@@ -488,16 +519,21 @@ public enum SelfTest {
     }
 
     private static func testSudoersGeneration() {
-        guard let script = SudoersInstaller.generateInstallScript(tempPath: "/tmp/heat-guard.sudoers",
-                                                                   username: "tester") else {
+        guard let script = SudoersInstaller.generateInstallScript(username: "tester") else {
             check(false, "could not generate install script")
             return
         }
-        check(script.contains("/usr/bin/install -m 0440 -o root -g wheel"), "install script lacks mode/ownership")
-        check(script.contains("'/tmp/heat-guard.sudoers'"), "install script lacks quoted temp path")
+        check(script.contains("/usr/bin/mktemp /etc/sudoers.d/.heatguard.XXXXXX"), "install script must create its temp file as root in sudoers.d")
+        check(script.contains("umask 077"), "install script lacks umask 077")
+        check(script.contains("/bin/chmod 0440") && script.contains("/usr/sbin/chown root:wheel"), "install script lacks root ownership and mode")
+        check(script.contains("/bin/mv -f"), "install script must move the checked file into place")
+        check(script.contains("NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0"),
+              "install script does not embed the full rule text")
+        check(!script.contains("/tmp") && !script.contains("heatguard-sudoers"),
+              "install script must not reference any user-writable temporary path")
         check(script.contains("'/etc/sudoers.d/heat-guard-off'"), "install script lacks target path")
         check(script.contains("with administrator privileges"), "install script lacks administrator privileges")
-        check(script.contains("/usr/sbin/visudo -cf") && script.contains("/usr/bin/install -m 0440 -o root -g wheel")
+        check(script.contains("/usr/sbin/visudo -cf") && script.contains("/bin/mv -f")
               && script.contains("/usr/bin/grep -q 'NOPASSWD: /usr/bin/pmset -a disablesleep'"),
               "install script must validate and only replace a HeatGuard rule")
     }

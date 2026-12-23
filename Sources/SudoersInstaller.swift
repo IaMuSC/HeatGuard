@@ -61,21 +61,30 @@ public enum SudoersInstaller {
         return .failed(message.isEmpty ? L(failureKey) : L(failureKey) + ": " + message)
     }
 
-    public static func generateInstallScript(tempPath: String,
-                                             username: String = NSUserName()) -> String? {
-        guard let _ = rule(username: username) else { return nil }
-        let temp = ScriptEscaping.quoteShellArgument(tempPath)
+    /// The root script never reads a file the user can write. The rule text is
+    /// embedded directly, and root creates its own temporary file in sudoers.d
+    /// (a name with a dot is ignored by sudo), checks it with visudo, and moves it into place.
+    public static func generateInstallScript(username: String = NSUserName()) -> String? {
+        guard let content = rule(username: username) else { return nil }
+        let rulePath = ScriptEscaping.quoteShellArgument(content + "\n")
         let target = ScriptEscaping.quoteShellArgument(path)
         // An existing rule is replaced only when it is clearly a HeatGuard rule
-        // (it must mention disablesleep and pass visudo). That is what makes the
-        // 1.1.x off-only rule upgradeable in place, one admin prompt total.
+        // (it must mention disablesleep). That is what makes the 1.1.x off-only
+        // rule upgradeable in place, one admin prompt total.
         let shellCommand = """
         set -eu
-        /usr/sbin/visudo -cf \(temp)
+        umask 077
         if [ -e \(target) ]; then
           /usr/bin/grep -q '\(ruleMarker)' \(target) || { /usr/bin/printf '%s\\n' 'Refusing to replace a file that is not a HeatGuard rule' >&2; exit 1; }
         fi
-        /usr/bin/install -m 0440 -o root -g wheel \(temp) \(target)
+        TMP="$(/usr/bin/mktemp /etc/sudoers.d/.heatguard.XXXXXX)"
+        trap '/bin/rm -f "$TMP"' EXIT
+        /usr/bin/printf '%s' \(rulePath) > "$TMP"
+        /usr/sbin/visudo -cf "$TMP"
+        /usr/sbin/chown root:wheel "$TMP"
+        /bin/chmod 0440 "$TMP"
+        /bin/mv -f "$TMP" \(target)
+        trap - EXIT
         /usr/sbin/visudo -cf \(target)
         """
         return "do shell script \(ScriptEscaping.quoteAppleScriptString(shellCommand)) with administrator privileges"
@@ -131,30 +140,12 @@ public enum SudoersInstaller {
 
     public static func install(username: String = NSUserName(),
                                completion: @escaping (SetResult) -> Void) {
-        guard let content = rule(username: username) else {
+        guard let script = generateInstallScript(username: username) else {
             completion(.failed(L("error.ruleValidation")))
             return
         }
-        guard let tempURL = writeValidatedTemporaryFile(content) else {
-            completion(.failed(L("error.ruleValidation")))
-            return
-        }
-
-        ProcessRunner.run("/usr/sbin/visudo", ["-cf", tempURL.path], timeout: 10) { result in
-            guard result?.status == 0 else {
-                try? FileManager.default.removeItem(at: tempURL)
-                completion(.failed(L("error.ruleValidation")))
-                return
-            }
-            guard let script = generateInstallScript(tempPath: tempURL.path, username: username) else {
-                try? FileManager.default.removeItem(at: tempURL)
-                completion(.failed(L("error.ruleValidation")))
-                return
-            }
-            ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
-                try? FileManager.default.removeItem(at: tempURL)
-                completion(osascriptResult(result, failureKey: "error.ruleInstall"))
-            }
+        ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) { result in
+            completion(osascriptResult(result, failureKey: "error.ruleInstall"))
         }
     }
 
@@ -175,15 +166,4 @@ public enum SudoersInstaller {
         }
     }
 
-    private static func writeValidatedTemporaryFile(_ content: String) -> URL? {
-        let directory = FileManager.default.temporaryDirectory
-        let url = directory.appendingPathComponent("heatguard-sudoers-\(UUID().uuidString)")
-        do {
-            try (content + "\n").write(to: url, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return url
-        } catch {
-            return nil
-        }
-    }
 }

@@ -18,7 +18,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// nil until the first check finishes. Every change here also drives the controller's
     /// timer gate, so the timer follows an install or removal at once.
     private var ruleStatus: PasswordlessRuleState? {
-        didSet { controller.automationAllowed = AutoTriggerPolicy.automationAllowed(ruleState: ruleStatus) }
+        didSet {
+            controller.automationAllowed = AutoTriggerPolicy.automationAllowed(ruleState: ruleStatus)
+            controller.setPasswordlessOffAllowed(ruleStatus?.allowsOff == true)
+        }
     }
     /// Desktop widget, created the first time the display mode shows it.
     private var capybaraWidget: CapybaraWidget?
@@ -263,6 +266,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     @objc private func toggleSleep() {
+        // Turning on without the turn-off rule: the safety cutoffs could not restore sleep.
+        // Check the rule first if needed, then warn before anything is turned on.
+        if !controller.reading.sleepDisabled {
+            guard ruleStatus != nil else {
+                SudoersInstaller.state(username: NSUserName()) { [weak self] state in
+                    DispatchQueue.main.async {
+                        self?.ruleStatus = state
+                        self?.toggleSleep()
+                    }
+                }
+                return
+            }
+            if SafetyRulePolicy.needsManualEnableWarning(ruleState: ruleStatus) {
+                switch confirmEnableWithoutRule() {
+                case .install:
+                    installPasswordlessRule()
+                    return
+                case .cancel:
+                    return
+                case .keep:
+                    break
+                }
+            }
+        }
+        performToggle()
+    }
+
+    private enum EnableWithoutRuleChoice { case install, keep, cancel }
+
+    private func confirmEnableWithoutRule() -> EnableWithoutRuleChoice {
+        let alert = NSAlert()
+        alert.messageText = L("warning.noRule.title")
+        alert.informativeText = L("warning.noRule.body")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: L("warning.noRule.install"))
+        alert.addButton(withTitle: L("warning.noRule.keep"))
+        alert.addButton(withTitle: L("button.cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .install
+        case .alertSecondButtonReturn: return .keep
+        default: return .cancel
+        }
+    }
+
+    private func performToggle() {
         controller.toggle { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1096,6 +1144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         if let warning = state.warning {
             items.append(disabledItem(warning))
+        }
+        if SafetyRulePolicy.showsCutoffsDisabledNotice(sleepPrevented: state.sleepPrevented, ruleState: ruleStatus) {
+            items.append(disabledItem(L("menu.noRuleNotice")))
         }
         if Settings.current.autoTriggerEnabled || Settings.current.autoTriggerTurnOff {
             let line = lastTriggerMatches.isEmpty

@@ -22,6 +22,7 @@ swiftc -O -swift-version 5 \
   Sources/SponsorLink.swift \
   Sources/AutoTrigger.swift \
   Sources/MenuUpdatePolicy.swift \
+  Sources/SafetyRulePolicy.swift \
   Sources/SampleGate.swift \
   Sources/TerminationPolicy.swift \
   Sources/UpdateChecker.swift \
