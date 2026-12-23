@@ -43,6 +43,7 @@ public enum SelfTest {
         testClosedStateKeepsCPUAndTemperature()
         testMenuUpdatePolicy()
         testSafetyRulePolicy()
+        testUpdateReplacement()
         testSafetyPolicy()
         testSponsorLinkRules()
         testDisplayAwakeAndLastStop()
@@ -474,6 +475,28 @@ public enum SelfTest {
 
     /// Passwordless-rule decisions: the warning before a manual turn-on, the retry gate
     /// after a failed automatic turn-off, and the persistent menu notice.
+    /// The in-app replacement must swap the folder in place and leave no backup behind.
+    private static func testUpdateReplacement() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hg-replace-test-\(UUID().uuidString)")
+        let current = root.appendingPathComponent("Apps/HeatGuard.app")
+        let next = root.appendingPathComponent("Staging/HeatGuard.app")
+        let fm = FileManager.default
+        try? fm.createDirectory(at: current, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: next, withIntermediateDirectories: true)
+        try? "old".write(to: current.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+        try? "new".write(to: next.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+        do {
+            try UpdateInstaller.replace(with: next, current: current)
+            let text = try? String(contentsOf: current.appendingPathComponent("marker.txt"), encoding: .utf8)
+            check(text == "new", "replacement must put the new app in place")
+            let leftovers = (try? fm.contentsOfDirectory(atPath: root.appendingPathComponent("Apps").path)) ?? []
+            check(leftovers == ["HeatGuard.app"], "replacement must leave no backup or staged copy behind")
+        } catch {
+            check(false, "replacement of a writable folder failed: \(error)")
+        }
+        try? fm.removeItem(at: root)
+    }
+
     private static func testSafetyRulePolicy() {
         // Warn before turning on unless the rule allows passwordless turn-off.
         check(SafetyRulePolicy.needsManualEnableWarning(ruleState: nil), "an unchecked rule must be treated as missing")
@@ -843,8 +866,31 @@ public enum SelfTest {
         let current = Data("{\"tag_name\":\"v1.1.2\",\"html_url\":\"\(release)\"}".utf8)
         let foreign = Data("{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://example.com/evil\"}".utf8)
         check(UpdateChecker.outcome(fromJSON: newer, currentVersion: "1.1.2")
-              == .updateAvailable(version: "1.1.3", pageURL: URL(string: release)!),
+              == .updateAvailable(version: "1.1.3", pageURL: URL(string: release)!, zipURL: nil, sumsURL: nil),
               "a newer release must report its version and release page")
+        let withAssets = Data("""
+        {"tag_name":"v1.1.4","html_url":"https://github.com/IaMuSC/HeatGuard/releases/tag/v1.1.4",
+         "assets":[{"name":"HeatGuard-1.1.4.zip","browser_download_url":"https://github.com/IaMuSC/HeatGuard/releases/download/v1.1.4/HeatGuard-1.1.4.zip"},
+                   {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/IaMuSC/HeatGuard/releases/download/v1.1.4/SHA256SUMS.txt"}]}
+        """.utf8)
+        if case let .updateAvailable(_, _, zip, sums) = UpdateChecker.outcome(fromJSON: withAssets, currentVersion: "1.1.3") {
+            check(zip?.lastPathComponent == "HeatGuard-1.1.4.zip" && sums?.lastPathComponent == "SHA256SUMS.txt",
+                  "matching assets must be found by name")
+        } else {
+            check(false, "a release with assets must still report an update")
+        }
+        let foreignAssets = Data("""
+        {"tag_name":"v1.1.4","html_url":"https://github.com/IaMuSC/HeatGuard/releases/tag/v1.1.4",
+         "assets":[{"name":"HeatGuard-1.1.4.zip","browser_download_url":"https://example.com/HeatGuard-1.1.4.zip"}]}
+        """.utf8)
+        if case let .updateAvailable(_, _, zip, sums) = UpdateChecker.outcome(fromJSON: foreignAssets, currentVersion: "1.1.3") {
+            check(zip == nil && sums == nil, "assets outside this repository's downloads must be refused")
+        }
+        check(UpdateInstaller.expectedSHA256(sums: "ABCDEF  HeatGuard-1.1.4.zip\nBBB *other.zip\n",
+                                             fileName: "HeatGuard-1.1.4.zip") == "abcdef",
+              "the expected hash must be read by file name, lowercased")
+        check(UpdateInstaller.expectedSHA256(sums: "BBB  other.zip\n", fileName: "HeatGuard-1.1.4.zip") == nil,
+              "a missing file name must not yield a hash")
         check(UpdateChecker.outcome(fromJSON: current, currentVersion: "1.1.2") == .upToDate,
               "the same release must report up to date")
         check(UpdateChecker.outcome(fromJSON: foreign, currentVersion: "1.1.2") == .unavailable,

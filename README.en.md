@@ -111,7 +111,9 @@ Click **Cancel** there and nothing changes. Only **Install** leads to the admini
 
 - **Check by hand**: Settings → General, click the update icon next to “Check for updates automatically”.
 - **Automatic check**: at most once a day by default (you can turn it off in Settings). When a newer version exists you get one notification per version; clicking it opens the release page.
-- HeatGuard **never downloads or installs updates by itself**. You download the new version from the release page.
+- **Update in the app**: when a newer version is found, choose **Download and Update Now** in the manual check or the alert. HeatGuard downloads the release ZIP, checks it against `SHA256SUMS.txt`, verifies the app's version and signature, then replaces the current app and restarts after you confirm.
+- Turn off sleep prevention before updating; the update is refused while it is on.
+- The automatic notification only opens the release page. Upgrading from 1.1.3 to 1.1.4 is manual, because 1.1.3 does not have this feature.
 - To be notified of new releases on GitHub: click **Watch** → **Custom** → tick **Releases**.
 
 Downloads: [GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases)

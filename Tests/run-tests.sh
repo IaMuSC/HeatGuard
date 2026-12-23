@@ -26,6 +26,7 @@ swiftc -O -swift-version 5 \
   Sources/SampleGate.swift \
   Sources/TerminationPolicy.swift \
   Sources/UpdateChecker.swift \
+  Sources/UpdateInstaller.swift \
   Sources/StatusIcon.swift \
   Sources/CapybaraModel.swift \
   Sources/Selftest.swift \

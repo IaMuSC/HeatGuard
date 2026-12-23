@@ -458,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     /// Automatic check: at most once a day, silent unless a newer release exists,
-    /// and one notification per version. Nothing is downloaded or installed.
+    /// and one notification per version. The notification only opens the release page.
     private func checkForUpdatesAutomatically() {
         guard Settings.current.autoUpdateCheckEnabled else { return }
         let now = Date()
@@ -467,12 +467,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         UpdateChecker.fetchLatest(currentVersion: UpdateChecker.currentVersion) { [weak self] outcome in
             DispatchQueue.main.async {
                 guard let self, Settings.current.notificationsEnabled,
-                      case let .updateAvailable(version, pageURL) = outcome,
+                      case let .updateAvailable(version, pageURL, _, _) = outcome,
                       UpdateChecker.notifiedVersion != version else { return }
                 UpdateChecker.notifiedVersion = version
                 self.deliverNotice(L("update.available.title", version), body: L("update.available.body"),
                                    openURL: pageURL)
             }
+        }
+    }
+
+    /// Downloads and checks the release, then asks before replacing the running app.
+    /// Refuses while HeatGuard holds sleep off, so a restart never leaves the Mac awake by accident.
+    private func startInAppUpdate(version: String, zipURL: URL, sumsURL: URL) {
+        guard !controller.reading.sleepDisabled else {
+            showAlert(L("update.install.sleepOn"), style: .warning)
+            return
+        }
+        UpdateInstaller.prepare(version: version, zipURL: zipURL, sumsURL: sumsURL) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.showAlert(L("update.install.failed", self.updateReason(error)), style: .critical)
+            case .success(let app):
+                self.confirmAndReplace(app, version: version)
+            }
+        }
+    }
+
+    private func confirmAndReplace(_ app: URL, version: String) {
+        let alert = NSAlert()
+        alert.messageText = L("update.install.confirm.title", version)
+        alert.informativeText = L("update.install.confirm.body")
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: L("update.install.confirm.action"))
+        alert.addButton(withTitle: L("button.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard !controller.reading.sleepDisabled else {
+            showAlert(L("update.install.sleepOn"), style: .warning)
+            return
+        }
+        do {
+            try UpdateInstaller.replace(with: app)
+        } catch let error as UpdateInstaller.InstallError {
+            showAlert(L("update.install.failed", updateReason(error)), style: .critical)
+            return
+        } catch {
+            showAlert(L("update.install.failed", updateReason(.replace)), style: .critical)
+            return
+        }
+        UpdateInstaller.relaunch(Bundle.main.bundleURL)
+        NSApp.terminate(nil)
+    }
+
+    private func updateReason(_ error: UpdateInstaller.InstallError) -> String {
+        switch error {
+        case .network: return L("update.reason.network")
+        case .integrity: return L("update.reason.integrity")
+        case .notWritable: return L("update.reason.permission")
+        case .replace: return L("update.reason.replace")
         }
     }
 
@@ -484,15 +536,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 // Triggered from Settings, so bring the app forward so the result alert is in front.
                 NSApp.activate(ignoringOtherApps: true)
                 switch outcome {
-                case let .updateAvailable(version, pageURL):
+                case let .updateAvailable(version, pageURL, zipURL, sumsURL):
                     UpdateChecker.notifiedVersion = version
+                    let installable = zipURL != nil && sumsURL != nil
                     let alert = NSAlert()
                     alert.messageText = L("update.available.title", version)
-                    alert.informativeText = L("update.available.body")
+                    alert.informativeText = L(installable ? "update.available.installBody" : "update.available.body")
                     alert.alertStyle = .informational
+                    if installable { alert.addButton(withTitle: L("update.install.action")) }
                     alert.addButton(withTitle: L("update.openPage"))
                     alert.addButton(withTitle: L("button.cancel"))
-                    if alert.runModal() == .alertFirstButtonReturn {
+                    let response = alert.runModal()
+                    if installable, response == .alertFirstButtonReturn, let zipURL, let sumsURL {
+                        self.startInAppUpdate(version: version, zipURL: zipURL, sumsURL: sumsURL)
+                    } else if response == (installable ? .alertSecondButtonReturn : .alertFirstButtonReturn) {
                         NSWorkspace.shared.open(pageURL)
                     }
                 case .upToDate:

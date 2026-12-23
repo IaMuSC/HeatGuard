@@ -1,17 +1,18 @@
 import Foundation
 
-/// Looks for a newer release on GitHub. It only reads release metadata and opens
-/// the release page in the browser when the user asks; it never downloads or
-/// installs anything.
+/// Looks for a newer release on GitHub. It reads release metadata; the download and
+/// install happen only when the user asks (see `UpdateInstaller`).
 public enum UpdateChecker {
     public static let latestReleaseAPI = URL(string: "https://api.github.com/repos/IaMuSC/HeatGuard/releases/latest")!
-    /// Release pages from the response are opened only when they belong to this repository.
+    /// Release pages and downloads are accepted only when they belong to this repository.
     public static let releasePagePrefix = "https://github.com/IaMuSC/HeatGuard/releases/"
+    public static let downloadPrefix = "https://github.com/IaMuSC/HeatGuard/releases/download/"
     /// Automatic checks run at most this often.
     public static let minimumInterval: TimeInterval = 24 * 60 * 60
 
     public enum Outcome: Equatable {
-        case updateAvailable(version: String, pageURL: URL)
+        /// `zipURL` and `sumsURL` are set only when the release has the expected assets.
+        case updateAvailable(version: String, pageURL: URL, zipURL: URL?, sumsURL: URL?)
         case upToDate
         /// Repository private or missing (404), network down, or an unexpected reply.
         case unavailable
@@ -46,6 +47,12 @@ public enum UpdateChecker {
         return false
     }
 
+    /// Accepts an asset URL only when it points into this repository's downloads.
+    public static func trustedDownloadURL(_ text: String?) -> URL? {
+        guard let text, text.hasPrefix(downloadPrefix), let url = URL(string: text) else { return nil }
+        return url
+    }
+
     /// Reads the GitHub "latest release" payload. Malformed or foreign data is `.unavailable`.
     public static func outcome(fromJSON data: Data, currentVersion: String) -> Outcome {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -58,7 +65,15 @@ public enum UpdateChecker {
         }
         guard isNewer(tag, than: currentVersion) else { return .upToDate }
         let version = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
-        return .updateAvailable(version: version, pageURL: pageURL)
+        let assets = object["assets"] as? [[String: Any]] ?? []
+        func downloadURL(named name: String) -> URL? {
+            let match = assets.first { ($0["name"] as? String) == name }
+            return trustedDownloadURL(match?["browser_download_url"] as? String)
+        }
+        return .updateAvailable(version: version,
+                                pageURL: pageURL,
+                                zipURL: downloadURL(named: "HeatGuard-\(version).zip"),
+                                sumsURL: downloadURL(named: "SHA256SUMS.txt"))
     }
 
     /// True when no check has happened yet or the last one is at least a day old.
@@ -90,15 +105,15 @@ public enum UpdateChecker {
 
     public static var lastCheckDate: Date? {
         get {
-            let seconds = Settings.defaults.double(forKey: lastCheckKey)
+            let seconds = UserDefaults.standard.double(forKey: lastCheckKey)
             return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
         }
-        set { Settings.defaults.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lastCheckKey) }
+        set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: lastCheckKey) }
     }
 
     /// The newest version the user was already told about, so one release notifies once.
     public static var notifiedVersion: String? {
-        get { Settings.defaults.string(forKey: notifiedVersionKey) }
-        set { Settings.defaults.set(newValue, forKey: notifiedVersionKey) }
+        get { UserDefaults.standard.string(forKey: notifiedVersionKey) }
+        set { UserDefaults.standard.set(newValue, forKey: notifiedVersionKey) }
     }
 }

@@ -11,6 +11,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Updates can be downloaded and installed from inside the app. The ZIP is checked against `SHA256SUMS.txt`, the app's version and signature are verified, and the current app is replaced after you confirm. Updating is refused while sleep prevention is on. The automatic notification still only opens the release page, and upgrading from 1.1.3 is manual.
 - Turning sleep on by hand without the complete rule (turn-on and turn-off) now shows a warning first: safety cutoffs cannot restore sleep unattended. The window offers 安裝權限…, 仍要開啟, and 取消. Nothing is turned on until you choose.
 - While sleep is held and the rule does not allow passwordless turn-off, the menu shows 「⚠️ 安全自動關閉未啟用」.
 - After a failed automatic turn-off, HeatGuard retries only once the rule allows passwordless turn-off. Without the rule it does not retry or ask for a password.
