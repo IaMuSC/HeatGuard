@@ -11,6 +11,8 @@ import Foundation
 public enum StatusIcon {
     public static let enabledSymbol = "cup.and.saucer.fill"
     public static let disabledSymbol = "cup.and.saucer"
+    /// Shown when the power state could not be read, so it is neither "on" nor "off".
+    public static let unknownSymbol = "questionmark.circle"
 
     public struct Appearance: Equatable {
         public let symbolName: String
@@ -38,6 +40,9 @@ public enum StatusIcon {
 
     /// Convenience for tests and for callers holding a whole `PowerStatus`.
     public static func appearance(for status: PowerStatus) -> Appearance {
-        appearance(sleepDisabled: status.reading.sleepDisabled, alertLevel: status.alertLevel)
+        guard status.available else {
+            return Appearance(symbolName: unknownSymbol, badge: "")
+        }
+        return appearance(sleepDisabled: status.reading.sleepDisabled, alertLevel: status.alertLevel)
     }
 }

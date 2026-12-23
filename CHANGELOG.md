@@ -2,12 +2,53 @@
 
 All notable changes to this project are documented here.
 
+## [1.1.3] - 2026-12-23
+
+### Added
+
+- Two 10-second countdown prompts (`SessionPromptWindow`). Changing the popup choice does not restart or cancel the countdown.
+  - **Auto-off timer expired**: 延長 1 小時 / 延長 2 小時 (extend; the timer is kept), 關閉自動計時 (turn off the auto-off timer for this session), or 關閉合蓋不睡 (turn off). When a watched AI tool is running, a small grey line says 「偵測到 OO 使用中」.
+  - **Watched AI tool exited** (only when automatic turn-off is on): 繼續保持合蓋不睡 or 關閉合蓋不睡. There is no extend choice.
+  - No answer within 10 seconds, or closing the window, turns sleep prevention off through the automatic path, which never asks for a password.
+- Crash-recovery watchdog: `scripts/install-watchdog.sh` installs the per-user LaunchAgent `com.heatguard.watchdog`, which runs `scripts/heatguard-watchdog.sh` every 60 seconds. If an ownership record exists and HeatGuard is not running, it restores sleep with `sudo -n` (never prompts). If that fails, the record is kept and the next run retries.
+- `scripts/uninstall.sh` (run with `sudo`) restores normal sleep, removes `/etc/sudoers.d/heat-guard-off`, and removes the watchdog agent for the user who ran `sudo`.
+- Switch-after check: after each sleep change HeatGuard reads `pmset` back, and a mismatch shows a warning.
+- Menu: 「延長 1 小時」 while the auto-off timer runs. 「立即恢復睡眠…」 appears only while an automatic turn-off is pending.
+- One notice when the auto-off timer has 5 minutes left.
+- Status line: 「狀態：🟢 使用中，OO 後自動關閉」, 「使用中，OO 結束後自動關閉」 (with the AI names), or 「使用中」. The menu-bar hover card shows the time left before auto-off. Relaunching HeatGuard restarts the countdown.
+- Settings → 一般: a manual update-check icon button next to 「自動檢查更新（每天最多一次）」. It opens the GitHub release page; nothing is downloaded or installed.
+- Settings → 進階 explains the yellow threshold (warning only) and the red threshold (automatic turn-off after the consecutive-check count).
+- Interface in zh-TW, English, 日本語, and 한국어, with a language picker (system / zh / en / ja / ko). README in the same four languages.
+- Self-tests for the automation gating, the prompt choices and countdown labels, the charity link, and the update-check rules.
+
+### Changed
+
+- Automation (automatic turn-on, automatic turn-off, the auto-off timer, and the AI-exit prompt) needs the complete passwordless rule (turn-on and turn-off). Without it, those settings are greyed out in Settings, placed below the rule section, and do nothing at runtime.
+- The auto-off timer defaults to off (`autoOffMinutes = 0`). The 2-minute grace period is removed.
+- A failed automatic turn-off or safety cutoff is not retried. HeatGuard notifies once, keeps the ownership record, and shows the reason with 「立即恢復睡眠…」 in the menu and in the notification. The password dialog appears only after the user chooses that item.
+- Automatic turn-on without the turn-on permission is skipped with a notice; no password dialog is shown.
+- Settings 「確定」 only saves. It never installs or changes the passwordless rule.
+- The menu no longer has 「檢查更新…」. The update check lives only in Settings.
+- The About window no longer shows the charity link. The menu item 「公益捐款：芒草心慈善協會」 stays and opens https://www.homelesstaiwan.org/. HeatGuard only links to the organization; it collects no money and handles no donations. Sponsor entries stay hidden while their Info.plist values are placeholders.
+- Quitting: only the menu's 結束 can show the administrator prompt, and only when a restore is needed. Quit from the Dock, Activity Monitor, or any other path restores without a prompt; if the restore fails, the next launch asks.
+- Developer name and copyright are now IaMuS; the project URL in Info.plist is `https://github.com/IaMuSC/HeatGuard`.
+
+### Fixed
+
+- Logout or shutdown no longer opens a password dialog during termination (`TerminationPolicy`).
+
+### Notes
+
+- Not notarized (ad-hoc signed). macOS 13 or later; universal binary (Apple Silicon and Intel).
+- Temperature is read only on Apple Silicon; on Intel the temperature cutoff does not work.
+- No Touch ID in 1.1.3. The 1.1.2 Touch ID entry below describes code that was removed from the source before 1.1.3 (`c0fa3fa`).
+
 ## [1.1.2] - 2026-12-11
 
 ### Added
 
-- Touch ID before a manual turn-on. Manual enable now runs a LocalAuthentication check (`LAContext`, `.deviceOwnerAuthentication`, so the device password is the fallback) and then the passwordless `sudo -n /usr/bin/pmset -a disablesleep 1`, so a fingerprint turns sleep prevention on without typing an administrator password. A new Settings switch "Require Touch ID to turn on" is on by default, with a help line that states automatic turn-on is unattended and therefore never asks for Touch ID. Cancellation and unavailable biometrics are handled, and the administrator dialog remains the fallback when the rule is missing or `sudo -n` is refused. The LocalAuthentication framework is linked in `build.sh` and in the test build.
-- Passwordless rule states and an in-app upgrade. The optional sudoers rule now covers both exact commands, `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`, with no wildcard. On each launch the app checks both commands with `sudo -n -l` (checks only, never runs them) and reports one of three states: not installed, turn-off only (the 1.1.0/1.1.1 rule), or turn-on + turn-off. When only the turn-off half is allowed, the menu and Settings offer "升級免密碼權限（加入開啟）…" / "Upgrade passwordless rule (add turn-on)…", which rewrites the same `/etc/sudoers.d/heat-guard-off` file. Installing still requires one administrator prompt that Mu clicks himself.
+- Touch ID before a manual turn-on (**correction:** this item is not in the 1.1.3 source; see the 1.1.3 Fixed section). Manual enable now runs a LocalAuthentication check (`LAContext`, `.deviceOwnerAuthentication`, so the device password is the fallback) and then the passwordless `sudo -n /usr/bin/pmset -a disablesleep 1`, so a fingerprint turns sleep prevention on without typing an administrator password. A new Settings switch "Require Touch ID to turn on" is on by default, with a help line that states automatic turn-on is unattended and therefore never asks for Touch ID. Cancellation and unavailable biometrics are handled, and the administrator dialog remains the fallback when the rule is missing or `sudo -n` is refused. The LocalAuthentication framework is linked in `build.sh` and in the test build.
+- Passwordless rule states and an in-app upgrade. The optional sudoers rule now covers both exact commands, `/usr/bin/pmset -a disablesleep 1` and `/usr/bin/pmset -a disablesleep 0`, with no wildcard. On each launch the app checks both commands with `sudo -n -l` (checks only, never runs them) and reports one of three states: not installed, turn-off only (the 1.1.0/1.1.1 rule), or turn-on + turn-off. When only the turn-off half is allowed, the menu and Settings offer "升級免密碼權限（加入開啟）…" / "Upgrade passwordless rule (add turn-on)…", which rewrites the same `/etc/sudoers.d/heat-guard-off` file. Installing still requires one administrator prompt that the user clicks.
 
 ### Fixed
 

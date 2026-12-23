@@ -32,7 +32,8 @@ public struct AppSettings: Equatable {
     public var batteryCutoffEnabled: Bool = true
     public var batteryCutoffPercent: Int = 20
     public var turnOffWhenUnplugged: Bool = false
-    public var autoOffMinutes: Int = 120
+    /// Off by default. Downloads and other long jobs should not be cut off after two hours.
+    public var autoOffMinutes: Int = 0
     public var sampleIntervalSeconds: Int = 30
 
     /// Automatic on/off while a watched app or tool is running.
@@ -41,10 +42,10 @@ public struct AppSettings: Equatable {
     public var autoTriggerTurnOff: Bool = true
     /// Tokens from `TriggerItem.token`, e.g. `cli:claude`, `app:Cursor`.
     public var autoTriggerItems: [String] = TriggerPresets.defaultItems.map(\.token)
-    /// How long after the last trigger exits before automatic turn-off.
-    public var autoTriggerGraceSeconds: Int = 120
     /// Event notices (automatic on/off, safety cutoffs, timer). Failures always show.
     public var notificationsEnabled: Bool = true
+    /// Checks GitHub Releases at most once a day. Manual 「檢查更新…」 is always available.
+    public var autoUpdateCheckEnabled: Bool = true
 
     public init() {}
 
@@ -77,6 +78,11 @@ public struct AppSettings: Equatable {
 }
 
 public enum Settings {
+    /// Where every preference is read and written. The app uses the standard
+    /// domain; `--selftest` swaps in an empty private suite so it never touches the
+    /// user's real preferences.
+    public static var defaults: UserDefaults = UserDefaults.standard
+
     // These five names are retained from 0.1.0 so existing preferences remain.
     public static let yellowCPUKey = "yellowBusy"
     public static let redCPUKey = "redBusy"
@@ -92,9 +98,9 @@ public enum Settings {
     public static let autoTriggerEnabledKey = "autoTriggerEnabled"
     public static let autoTriggerTurnOffKey = "autoTriggerTurnOff"
     public static let autoTriggerItemsKey = "autoTriggerItems"
-    public static let autoTriggerGraceKey = "autoTriggerGraceSeconds"
     public static let notificationsEnabledKey = "notificationsEnabled"
     public static let capybaraDisplayKey = "capybaraDisplay"
+    public static let autoUpdateCheckEnabledKey = "autoUpdateCheckEnabled"
 
     public static func registerDefaults() {
         let defaults: [String: Any] = [
@@ -106,20 +112,20 @@ public enum Settings {
             batteryCutoffEnabledKey: true,
             batteryCutoffKey: 20,
             turnOffOnUnplugKey: false,
-            autoOffMinutesKey: 120,
+            autoOffMinutesKey: 0,
             sampleIntervalSecondsKey: 30,
             autoTriggerEnabledKey: false,
             autoTriggerTurnOffKey: true,
             autoTriggerItemsKey: TriggerPresets.defaultItems.map(\.token),
-            autoTriggerGraceKey: 120,
             notificationsEnabledKey: true,
-            capybaraDisplayKey: CapybaraDisplayMode.both.rawValue
+            capybaraDisplayKey: CapybaraDisplayMode.both.rawValue,
+            autoUpdateCheckEnabledKey: true
         ]
-        UserDefaults.standard.register(defaults: defaults)
+        Settings.defaults.register(defaults: defaults)
     }
 
     public static var current: AppSettings {
-        let defaults = UserDefaults.standard
+        let defaults = Settings.defaults
         let values = AppSettings()
         var settings = values
         settings.yellowCPU = defaults.integer(forKey: yellowCPUKey)
@@ -138,9 +144,8 @@ public enum Settings {
         // Unknown or malformed tokens are dropped rather than invalidating every setting.
         let stored = defaults.stringArray(forKey: autoTriggerItemsKey) ?? []
         settings.autoTriggerItems = stored.compactMap { TriggerItem.parse($0)?.token }
-        let grace = defaults.integer(forKey: autoTriggerGraceKey)
-        settings.autoTriggerGraceSeconds = (30...1800).contains(grace) ? grace : 120
         settings.notificationsEnabled = defaults.bool(forKey: notificationsEnabledKey)
+        settings.autoUpdateCheckEnabled = defaults.bool(forKey: autoUpdateCheckEnabledKey)
         return sanitized(settings)
     }
 
@@ -165,7 +170,7 @@ public enum Settings {
     }
 
     public static func save(_ settings: AppSettings) {
-        let defaults = UserDefaults.standard
+        let defaults = Settings.defaults
         defaults.set(settings.yellowCPU, forKey: yellowCPUKey)
         defaults.set(settings.redCPU, forKey: redCPUKey)
         defaults.set(settings.yellowTemperature, forKey: yellowTemperatureKey)
@@ -179,9 +184,9 @@ public enum Settings {
         defaults.set(settings.autoTriggerEnabled, forKey: autoTriggerEnabledKey)
         defaults.set(settings.autoTriggerTurnOff, forKey: autoTriggerTurnOffKey)
         defaults.set(settings.autoTriggerItems, forKey: autoTriggerItemsKey)
-        defaults.set(settings.autoTriggerGraceSeconds, forKey: autoTriggerGraceKey)
         defaults.set(settings.notificationsEnabled, forKey: notificationsEnabledKey)
         defaults.set(settings.capybaraDisplay.rawValue, forKey: capybaraDisplayKey)
+        defaults.set(settings.autoUpdateCheckEnabled, forKey: autoUpdateCheckEnabledKey)
     }
 
     public static func reset() {
@@ -196,12 +201,12 @@ public enum Settings {
     /// Only the most recent stop is kept. `reason` is a localization key (for example
     /// "stop.quit"), so the text follows the current language when it is shown.
     public static func recordStop(_ reason: String, at date: Date = Date()) {
-        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastStopAtKey)
-        UserDefaults.standard.set(reason, forKey: lastStopReasonKey)
+        Settings.defaults.set(date.timeIntervalSince1970, forKey: lastStopAtKey)
+        Settings.defaults.set(reason, forKey: lastStopReasonKey)
     }
 
     public static func lastStop() -> (date: Date, reason: String)? {
-        let defaults = UserDefaults.standard
+        let defaults = Settings.defaults
         guard let reason = defaults.string(forKey: lastStopReasonKey) else { return nil }
         let seconds = defaults.double(forKey: lastStopAtKey)
         guard seconds > 0 else { return nil }

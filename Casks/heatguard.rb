@@ -8,17 +8,17 @@
 # in place of the placeholder below. Copy that generated file into the tap; do
 # not edit the placeholder by hand.
 #
-# Replace OWNER in the URL and homepage with the GitHub account that hosts the
-# HeatGuard release assets before publishing the tap.
+# The URL and homepage point at IaMuSC/HeatGuard, the account that hosts
+# the release assets.
 cask "heatguard" do
-  version "1.1.2"
+  version "1.1.3"
   sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SH"
 
-  url "https://github.com/OWNER/HeatGuard/releases/download/v#{version}/HeatGuard-#{version}.zip"
+  url "https://github.com/IaMuSC/HeatGuard/releases/download/v#{version}/HeatGuard-#{version}.zip"
   name "HeatGuard"
   name "合蓋不睡"
   desc "Menu-bar app that keeps a Mac awake with the lid closed, with safety cutoffs"
-  homepage "https://github.com/OWNER/HeatGuard"
+  homepage "https://github.com/IaMuSC/HeatGuard"
 
   depends_on macos: ">= :ventura"
 

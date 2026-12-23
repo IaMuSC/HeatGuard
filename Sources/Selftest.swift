@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 /// Testable self-check used by `--selftest` and `tests/run-tests.sh`.
@@ -6,7 +7,24 @@ import Foundation
 public enum SelfTest {
     private static var failures: [String] = []
 
+    /// Runs every check against a private, empty preferences suite. The user's real
+    /// preferences are never read or written, so the result does not depend on them.
     public static func run() -> Int {
+        let suiteName = "com.heatguard.selftest.\(UUID().uuidString)"
+        guard let suite = UserDefaults(suiteName: suiteName) else {
+            print("SELFTEST FAIL: could not create the isolated preferences suite")
+            return 1
+        }
+        let realDefaults = Settings.defaults
+        Settings.defaults = suite
+        defer {
+            Settings.defaults = realDefaults
+            suite.removePersistentDomain(forName: suiteName)
+        }
+        return runChecks()
+    }
+
+    private static func runChecks() -> Int {
         failures.removeAll()
         Settings.registerDefaults()
 
@@ -32,10 +50,31 @@ public enum SelfTest {
         testMacmonTemperatureParsing()
         testOwnershipStartTimeValidation()
         testOwnershipAndRestore()
+        testAutoOffExtensionAddsOneHour()
         testAllRestoreTriggers()
         testAutomaticOffDoesNotPrompt()
+        testFailedAutomaticOffIsNotRetriedEverySample()
+        testUpdateCheckerRules()
+        testCharityLink()
         testNeverDisableForeignState()
         testStaleMarkerOptions()
+        testRemovedAutoCancelledKey()
+        testExactSudoersMatching()
+        testUnavailableReadingIsNotOnOrOff()
+        testWakeResetsSafetyCounters()
+        testRestoreNeverPromptsAndKeepsRecord()
+        testTerminationPolicy()
+        testSampleGateAbandonsStuckSample()
+        testOwnershipRefusesUnknownStartTime()
+        testProcessRunnerTimeoutFinishes()
+        testAutoOffFailureDoesNotRepeatPrompt()
+        testAdoptRestartsCountdown()
+        testRuleGatesAutomation()
+        testRuntimeRuleGating()
+        testAutoOffDefaultIsOffAndIsolated()
+        testGraceAndOldPromptKeysRemoved()
+        testPromptChoicesAndCountdownKeys()
+        testMenuStatusAndSettingsHintKeys()
 
         if failures.isEmpty {
             print("SELFTEST PASS: all checks passed")
@@ -356,7 +395,8 @@ public enum SelfTest {
         let enable = waitFor { completion in controller.enableSleep(completion: completion) }
         check(enable == .succeeded, "scripted enable should succeed while a sample is open")
         let stale = backend.releasePendingReads()
-        check(stale == 1, "the in-flight sample should still be running, released \(stale)")
+        // One sample read plus the post-enable pmset verification read, both still open.
+        check(stale == 2, "the in-flight sample and the enable verification should still be running, released \(stale)")
         check(controller.status().reading.sleepDisabled == true,
               "an in-flight sample must not undo a completed enable")
         check(StatusIcon.appearance(for: controller.status()).symbolName == StatusIcon.enabledSymbol,
@@ -385,11 +425,18 @@ public enum SelfTest {
         /// When true, `readPowerState` keeps the read open until
         /// `releasePendingReads()` is called.
         public var holdsReads = false
+        /// When true, every read reports failure (`pmset -g` unavailable).
+        public var failsReads = false
 
         init(reading: PowerReading) { self.reading = reading }
 
         public func readPowerState(completion: @escaping (PowerReading?) -> Void) {
             lock.lock()
+            if failsReads {
+                lock.unlock()
+                completion(nil)
+                return
+            }
             // Snapshot at call time, before any pending local change.
             let snapshot = reading
             if holdsReads {
@@ -661,6 +708,40 @@ public enum SelfTest {
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
     }
 
+    /// 「延長 1 小時」 must postpone the auto-off deadline by 60 minutes, and the new
+    /// start time must be written to the ownership record.
+    private static func testAutoOffExtensionAddsOneHour() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend,
+                                         store: store,
+                                         cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+
+        setAutoOff(minutes: 120)
+        controller.automationAllowed = true
+        if let before = controller.autoOffRemainingSeconds(), let recordBefore = store.load() {
+            check(controller.extendAutoOff(minutes: 60), "extending the auto-off timer by one hour should succeed")
+            let after = controller.autoOffRemainingSeconds() ?? -1
+            check(abs((after - before) - 3600) <= 5,
+                  "extension must add about 3600 s to the remaining auto-off time, got \(after - before)")
+            if let recordAfter = store.load() {
+                let shift = recordAfter.enabledAt.timeIntervalSince(recordBefore.enabledAt)
+                check(abs(shift - 3600) <= 1,
+                      "the extension must be saved in the ownership record, saved shift \(shift)")
+            } else {
+                check(false, "the ownership record must still exist after extending")
+            }
+        } else {
+            check(false, "auto-off timer should report remaining time after enabling")
+        }
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
     private static func testAutomaticOffDoesNotPrompt() {
         let temporaryStoreDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
@@ -678,8 +759,80 @@ public enum SelfTest {
         check(result == .failed("simulated missing passwordless rule"), "simulated automatic restore failure is surfaced")
         check(lastCall?.allowPrompt == false, "automatic restore must not open an administrator prompt")
         check(controller.hasPendingAutoOff && store.load() != nil,
-              "failed automatic restore retains ownership and retries")
+              "failed automatic restore retains ownership and waits for the user")
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// After one failed automatic turn-off, later cutoff samples must not keep retrying
+    /// (each retry would fail the same way without a password). The warning must say what to do.
+    private static func testFailedAutomaticOffIsNotRetriedEverySample() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        // 100% CPU is above the red threshold, so the consecutive-sample rule triggers a cutoff.
+        let controller = PowerController(backend: backend,
+                                         store: store,
+                                         cpuSampler: FixedCPUSampler(100),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        backend.setResult = .failed("simulated missing passwordless rule")
+        for _ in 0..<6 {
+            let _: CutoffDecision? = waitFor { completion in controller.sampleNow { completion($0) } }
+        }
+        let automaticOffs = backend.setCalls.filter { !$0.enabled }.count
+        check(automaticOffs == 1,
+              "a failed automatic turn-off must not be retried by later samples, got \(automaticOffs) attempts")
+        check(controller.hasPendingAutoOff && controller.ownsSleepDisabled,
+              "after a failed automatic turn-off HeatGuard keeps ownership and waits for the user")
+        check(controller.lastWarning?.hasSuffix(L("warning.restoreNeeded")) == true,
+              "the failed automatic turn-off warning must tell the user how to restore sleep")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Update-check parsing, ordering and the once-a-day gate. No network is used.
+    private static func testUpdateCheckerRules() {
+        check(UpdateChecker.isNewer("v1.1.3", than: "1.1.2"), "1.1.3 must be newer than 1.1.2")
+        check(UpdateChecker.isNewer("1.10.0", than: "1.9.9"), "versions compare numerically, not as text")
+        check(!UpdateChecker.isNewer("1.1.2", than: "1.1.2"), "the same version is not newer")
+        check(!UpdateChecker.isNewer("1.1.2", than: "1.1.3"), "an older tag is not newer")
+        check(!UpdateChecker.isNewer("1.1", than: "1.1.0") && !UpdateChecker.isNewer("1.1.0", than: "1.1"),
+              "missing components count as zero")
+        check(!UpdateChecker.isNewer("1.2.0-beta", than: "1.1.2"), "pre-release suffixes are not compared")
+        check(!UpdateChecker.isNewer("latest", than: "1.1.2"), "a non-version tag is never newer")
+
+        let release = "https://github.com/IaMuSC/HeatGuard/releases/tag/v1.1.3"
+        let newer = Data("{\"tag_name\":\"v1.1.3\",\"html_url\":\"\(release)\"}".utf8)
+        let current = Data("{\"tag_name\":\"v1.1.2\",\"html_url\":\"\(release)\"}".utf8)
+        let foreign = Data("{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://example.com/evil\"}".utf8)
+        check(UpdateChecker.outcome(fromJSON: newer, currentVersion: "1.1.2")
+              == .updateAvailable(version: "1.1.3", pageURL: URL(string: release)!),
+              "a newer release must report its version and release page")
+        check(UpdateChecker.outcome(fromJSON: current, currentVersion: "1.1.2") == .upToDate,
+              "the same release must report up to date")
+        check(UpdateChecker.outcome(fromJSON: foreign, currentVersion: "1.1.2") == .unavailable,
+              "a release page outside this repository must never be opened")
+        check(UpdateChecker.outcome(fromJSON: Data("<html>Not Found</html>".utf8), currentVersion: "1.1.2") == .unavailable,
+              "a non-JSON reply (for example 404) must be quietly unavailable")
+
+        let now = Date()
+        check(UpdateChecker.isDue(now: now, lastCheck: nil), "the first automatic check must run")
+        check(!UpdateChecker.isDue(now: now, lastCheck: now.addingTimeInterval(-3600)),
+              "a check an hour ago must not repeat")
+        check(UpdateChecker.isDue(now: now, lastCheck: now.addingTimeInterval(-25 * 3600)),
+              "a check more than a day ago must run again")
+        check(AppSettings().autoUpdateCheckEnabled, "automatic update checks are on by default")
+    }
+
+    /// The 公益 link is fixed, https, and points at the organization's own site.
+    private static func testCharityLink() {
+        check(CharityLink.url.absoluteString == "https://www.homelesstaiwan.org/", "charity link must be the 芒草心 site")
+        for language in LocalizationTable.supportedLanguages {
+            check(!LocalizationTable.rawValue("menu.charity", language: language).isEmpty
+                  && LocalizationTable.rawValue("menu.charity", language: language) != "menu.charity",
+                  "menu.charity must be localized in \(language)")
+        }
     }
 
     private static func testAllRestoreTriggers() {
@@ -736,7 +889,7 @@ public enum SelfTest {
                                          store: store,
                                          cpuSampler: FixedCPUSampler(10),
                                          temperatureSampler: fixedTemperature(40))
-        let staleRecord = OwnershipRecord(pid: Int32.max, processStartTime: 0, enabledAt: Date(timeIntervalSince1970: 10))
+        let staleRecord = OwnershipRecord(pid: Int32.max, processStartTime: 1, enabledAt: Date(timeIntervalSince1970: 10))
         try? store.save(staleRecord)
         let bootstrap = waitFor { completion in controller.bootstrap(completion: completion) }
         check(bootstrap == .staleMarker, "dead owner marker should be detected as stale")
@@ -747,6 +900,184 @@ public enum SelfTest {
         check(backend.setCalls.contains(where: { $0.enabled == false }) == true, "turn-off now should ask the backend")
 
         try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Automatic turn-on can no longer prompt, so its "cancelled" wording must not exist.
+    /// `rawValue` falls back to the key itself, so an unchanged value means the key is gone.
+    private static func testRemovedAutoCancelledKey() {
+        for language in LocalizationTable.supportedLanguages {
+            check(LocalizationTable.rawValue("auto.cancelled", language: language) == "auto.cancelled",
+                  "auto.cancelled must be removed from \(language)")
+            check(LocalizationTable.rawValue("error.processStartTime", language: language) != "error.processStartTime",
+                  "error.processStartTime must exist in \(language)")
+        }
+    }
+
+    /// The `sudo -l` check must match each command exactly, not as a substring.
+    private static func testExactSudoersMatching() {
+        let on = SudoersInstaller.allowedOnCommand
+        let off = SudoersInstaller.allowedCommand
+        let exact = "Matching Defaults entries for tester\n    (root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0\n"
+        check(SudoersInstaller.isPasswordless(on, in: exact) && SudoersInstaller.isPasswordless(off, in: exact),
+              "exact on and off entries must both be recognized as passwordless")
+        check(!SudoersInstaller.isPasswordless(on, in: "    (root) NOPASSWD: /usr/bin/pmset -a disablesleep 10\n"),
+              "a longer value must not match disablesleep 1")
+        check(!SudoersInstaller.isPasswordless(on, in: "    (root) NOPASSWD: /usr/bin/pmset -a disablesleep 1 --force\n"),
+              "extra arguments must not match the exact command")
+        check(!SudoersInstaller.isPasswordless(on, in: "    (root) PASSWD: /usr/bin/pmset -a disablesleep 1\n"),
+              "an entry that still asks for a password must not count")
+        check(!SudoersInstaller.isPasswordless(on, in: "    (root) NOPASSWD: /usr/bin/pmset -a disablesleep 0\n"),
+              "a turn-off-only entry must not allow turn-on")
+        check(!SudoersInstaller.isPasswordless(off, in: "    (root) NOPASSWD: /opt/tools/pmset -a disablesleep 0\n"),
+              "a different binary must not match")
+    }
+
+    /// A failed power read must not keep showing the last reading as the current state.
+    private static func testUnavailableReadingIsNotOnOrOff() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: true))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        backend.failsReads = true
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        let state = controller.status()
+        check(state.available == false, "a failed power read must mark the state unavailable")
+        check(state.sleepPrevented == false, "an unavailable state must not present the last reading as on")
+        check(StatusIcon.appearance(for: state).symbolName == StatusIcon.unknownSymbol,
+              "an unavailable state must show the unknown glyph, not the filled or empty cup")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Safety counters from before sleep must not feed a cutoff after wake, and a sample
+    /// that was in flight across the wake must be dropped when it lands.
+    private static func testWakeResetsSafetyCounters() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = ScriptedPowerBackend(reading: PowerReading(sleepDisabled: false))
+        // Every sample reads a red CPU, so the counter climbs by one per sample.
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(100),
+                                        temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        let samples = Settings.current.consecutiveSamples
+        check(samples >= 2, "the wake test needs at least two consecutive samples, got \(samples)")
+
+        for _ in 1..<max(samples, 2) {
+            waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        }
+        controller.resetAfterSleep()
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        check(backend.reading.sleepDisabled, "a sample after wake must not cut off on counts from before sleep")
+
+        // A read started before the reset and answered after it must not count either.
+        controller.resetAfterSleep()
+        for _ in 1..<max(samples, 2) {
+            waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        }
+        backend.holdsReads = true
+        controller.sampleNow()
+        controller.resetAfterSleep()
+        backend.holdsReads = false
+        _ = backend.releasePendingReads()
+        check(backend.reading.sleepDisabled, "a pre-sleep sample that lands after wake must be dropped")
+        waitFor { completion in controller.sampleNow { _ in completion(()) } }
+        check(backend.reading.sleepDisabled, "one fresh sample after wake must not trigger a cutoff")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Logout, shutdown and signals restore without a prompt. A failed restore keeps
+    /// the ownership record so the next launch can recover it.
+    private static func testRestoreNeverPromptsAndKeepsRecord() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        backend.setResult = .failed("simulated missing passwordless rule")
+        for trigger in [RestoreTrigger.signal, .logoutOrShutdown] {
+            let result = waitFor { completion in
+                controller.restoreIfOwned(for: trigger, allowPrompt: false, completion: completion)
+            }
+            check(result == .failed("simulated missing passwordless rule"),
+                  "a failed restore on \(trigger) must be reported")
+            check(backend.setCalls.last?.allowPrompt == false,
+                  "restore on \(trigger) must not open an administrator prompt")
+            check(store.load() != nil, "a failed restore on \(trigger) must keep the ownership record")
+        }
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Logout, shutdown and restart must be recognized so they never prompt; a plain Quit must not.
+    private static func testTerminationPolicy() {
+        let systemReasons = [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog,
+                             kAERestart, kAEShowShutdownDialog, kAEShutDown]
+        for reason in systemReasons {
+            check(TerminationPolicy.isSystemTermination(quitReason: UInt32(truncatingIfNeeded: reason),
+                                                         powerOffNoticed: false),
+                  "quit reason \(reason) must count as logout/shutdown/restart")
+        }
+        check(TerminationPolicy.isSystemTermination(quitReason: nil, powerOffNoticed: true),
+              "a power-off notice alone must count as logout/shutdown/restart")
+        check(!TerminationPolicy.isSystemTermination(quitReason: nil, powerOffNoticed: false),
+              "a user Quit without a quit reason must allow the prompt")
+        check(!TerminationPolicy.isSystemTermination(quitReason: 0, powerOffNoticed: false),
+              "an empty quit reason must allow the prompt")
+    }
+
+    /// A stuck sample is abandoned so the next one can start, and its late answer is ignored.
+    private static func testSampleGateAbandonsStuckSample() {
+        var gate = SampleGate()
+        guard let first = gate.begin() else {
+            check(false, "the first sample must be allowed to start")
+            return
+        }
+        check(gate.begin() == nil, "a second sample must wait while one is in flight")
+        gate.abandon()
+        guard let second = gate.begin() else {
+            check(false, "polling must resume after the stuck sample is abandoned")
+            return
+        }
+        check(!gate.finish(first), "a late answer from the abandoned sample must be ignored")
+        check(gate.finish(second), "the current sample's answer must be accepted")
+        check(gate.current == nil, "the gate must be free after the current sample finishes")
+    }
+
+    /// No ownership record may be written without a process start time, or it could never be claimed.
+    private static func testOwnershipRefusesUnknownStartTime() {
+        let store = OwnershipStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardStartTime-\(UUID().uuidString)/state.json"))
+        do {
+            try store.save(OwnershipRecord(pid: 1, processStartTime: 0, enabledAt: Date()))
+            check(false, "a record without a process start time must not be saved")
+        } catch {
+            check(store.load() == nil, "a refused record must not leave a file behind")
+            check((error as? LocalizedError)?.errorDescription == L("error.processStartTime"),
+                  "the refusal must carry the localized message")
+        }
+    }
+
+    /// A helper that exits normally returns its output. A timed-out one replies at the
+    /// timeout even when a background grandchild keeps the pipes open.
+    private static func testProcessRunnerTimeoutFinishes() {
+        let echo: ProcessResult? = waitFor { completion in
+            ProcessRunner.run("/bin/echo", ["hi"], timeout: 5) { completion($0) }
+        }
+        check(echo?.status == 0 && echo?.stdout == "hi\n", "a normal helper run must return its output")
+
+        let started = Date()
+        let stuck: ProcessResult? = waitFor { completion in
+            ProcessRunner.run("/bin/sh", ["-c", "sleep 3 & sleep 3"], timeout: 1) { completion($0) }
+        }
+        check(stuck == nil, "a timed-out helper must report failure")
+        check(Date().timeIntervalSince(started) < 2.5,
+              "a timed-out helper must reply at the timeout, not wait for a grandchild holding its pipes")
     }
 
     // MARK: - Sponsor link rules
@@ -812,8 +1143,8 @@ public enum SelfTest {
               "Ko-fi and 歐付寶 sponsor labels must be localized")
     }
 
-    /// Automatic on/off rules: parsing, edge-triggered enable, grace-period
-    /// disable, manual-off respect, safety blockers, and CLI process matching.
+    /// Automatic on/off rules: parsing, edge-triggered enable, exit question
+    /// after a watched tool ran (no grace period), manual-off respect, safety blockers, and CLI process matching.
     private static func testAutoTriggerRules() {
         check(TriggerItem.parse("cli:claude") == .cli("claude"), "cli: prefix should parse as a CLI trigger")
         check(TriggerItem.parse("app:Cursor") == .app("Cursor"), "app: prefix should parse as a GUI trigger")
@@ -823,56 +1154,51 @@ public enum SelfTest {
         check(TriggerItem.parse(String(repeating: "x", count: TriggerItem.maxLength + 1)) == nil,
               "an oversized trigger must be rejected")
 
-        let t0 = Date(timeIntervalSince1970: 1_000_000)
-        let grace = 120
+        // No grace period: the exit question comes on the first poll after a watched tool exits.
         var state = AutoTriggerState()
-        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
-                                         graceSeconds: grace, state: &state) == .enable,
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &state) == .enable,
               "the first active poll should request enable")
-        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
-                                         graceSeconds: grace, state: &state) == .none,
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &state) == .none,
               "a failed or cancelled enable must not be repeated within the same run")
-        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, now: t0.addingTimeInterval(40),
-                                         graceSeconds: grace, state: &state) == .none,
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, state: &state) == .none,
               "an already-enabled session should not be enabled again")
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(60),
-                                         graceSeconds: grace, state: &state) == .none,
-              "a trigger gap shorter than the grace period must not turn sleep off")
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(100),
-                                         graceSeconds: grace, state: &state) == .none,
-              "the grace period counts from the last active poll")
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(160),
-                                         graceSeconds: grace, state: &state) == .disable,
-              "after the full grace period the automatic session should turn off")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, state: &state) == .disable,
+              "a watched tool that ran during the session must ask on the first poll after it exits")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, state: &state) == .none,
+              "the exit question is asked once per exit, not on every poll")
 
         var manual = AutoTriggerState()
-        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
-                                       graceSeconds: grace, state: &manual)
-        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
-                                         graceSeconds: grace, state: &manual) == .none,
+        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &manual)
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &manual) == .none,
               "a manual turn-off during a running trigger must not be overridden")
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, now: t0.addingTimeInterval(400),
-                                         graceSeconds: grace, state: &manual) == .none,
-              "a session that is already off must not be switched off by triggers")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, state: &manual) == .none,
+              "a session that is already off must not be asked about")
         var quietManual = AutoTriggerState()
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(400),
-                                         graceSeconds: grace, state: &quietManual) == .none,
-              "a manual session no watched tool ran during must never be switched off")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, state: &quietManual) == .none,
+              "a manual session no watched tool ran during must never be asked about")
         var ranManual = AutoTriggerState()
-        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, now: t0,
-                                       graceSeconds: grace, state: &ranManual)
-        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, now: t0.addingTimeInterval(200),
-                                         graceSeconds: grace, state: &ranManual) == .disable,
-              "a manual session should turn off after a watched tool ran and the grace period passed")
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: true, state: &ranManual) == .none,
+              "a watched tool starting inside a manual session must not enable again")
+        check(AutoTriggerPolicy.evaluate(active: false, sleepDisabled: true, state: &ranManual) == .disable,
+              "a manual session should be asked about once a watched tool ran in it and exited")
 
         var restarted = AutoTriggerState()
-        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0,
-                                       graceSeconds: grace, state: &restarted)
-        _ = AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, now: t0.addingTimeInterval(10),
-                                       graceSeconds: grace, state: &restarted)
-        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, now: t0.addingTimeInterval(20),
-                                         graceSeconds: grace, state: &restarted) == .enable,
+        _ = AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &restarted)
+        _ = AutoTriggerPolicy.evaluate(active: false, sleepDisabled: false, state: &restarted)
+        check(AutoTriggerPolicy.evaluate(active: true, sleepDisabled: false, state: &restarted) == .enable,
               "a new trigger run after a gap should be allowed to enable again")
+
+        // The exit question needs its setting, a complete passwordless rule, and an owned session.
+        check(AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: true, ruleState: .onAndOff, ownsSession: true),
+              "the exit question is allowed with the setting, the full rule and an owned session")
+        check(!AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: true, ruleState: .offOnly, ownsSession: true),
+              "an off-only rule must not allow the exit question")
+        check(!AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: true, ruleState: .none, ownsSession: true),
+              "no rule must not allow the exit question")
+        check(!AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: false, ruleState: .onAndOff, ownsSession: true),
+              "the exit question is off when its setting is off")
+        check(!AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: true, ruleState: .onAndOff, ownsSession: false),
+              "a session HeatGuard does not own must never be asked about")
 
         var settings = AppSettings()
         settings.turnOffWhenUnplugged = false
@@ -898,6 +1224,232 @@ public enum SelfTest {
               "CLI matching should find direct binaries and script launchers, and nothing else")
         check(AutoTriggerPolicy.cliMatches(psArgsOutput: "/usr/bin/grep claude", names: ["claude"]).isEmpty,
               "a process merely mentioning a name in its arguments must not match")
+    }
+
+    /// M3: once an automatic turn-off has failed (for example the rule was removed mid-session),
+    /// the timer question must not be asked again on every sample.
+    private static func testAutoOffFailureDoesNotRepeatPrompt() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        var now = Date()
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40), clock: { now })
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        // Three hours later a two-hour timer (with the complete rule) has run out.
+        setAutoOff(minutes: 120)
+        controller.automationAllowed = true
+        now = now.addingTimeInterval(3 * 3600)
+        var prompts = 0
+        controller.onTimerExpired = { prompts += 1 }
+        let first: CutoffDecision? = waitFor { completion in controller.sampleNow { completion($0) } }
+        check(first?.reason == .timer, "the expired timer must produce the timer decision, got \(String(describing: first?.reason))")
+        check(prompts == 1, "the first expired sample must ask once, asked \(prompts) times")
+
+        // The unanswered question turns sleep off automatically, and that fails (no passwordless rule).
+        backend.setResult = .failed("simulated missing passwordless rule")
+        _ = waitFor { completion in controller.disableSleep(manual: false, completion: completion) }
+        check(controller.hasPendingAutoOff, "a failed automatic turn-off must leave the failure pending")
+        for _ in 0..<5 {
+            let _: CutoffDecision? = waitFor { completion in controller.sampleNow { completion($0) } }
+        }
+        check(prompts == 1, "after a failed automatic turn-off the timer question must not repeat, asked \(prompts) times")
+        let automaticOffs = backend.setCalls.filter { !$0.enabled }.count
+        check(automaticOffs == 1, "after a failed automatic turn-off no further attempt may follow, got \(automaticOffs)")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Relaunch: an adopted session starts its auto-off countdown again from now, both for a
+    /// marker of this process and for a stale marker the user chose to keep.
+    private static func testAdoptRestartsCountdown() {
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let threeHoursAgo = Date().addingTimeInterval(-3 * 3600)
+        setAutoOff(minutes: 120)
+
+        try? store.save(store.currentRecord(enabledAt: threeHoursAgo))
+        let ownBackend = FakePowerBackend(reading: PowerReading(sleepDisabled: true))
+        let owned = PowerController(backend: ownBackend, store: store, cpuSampler: FixedCPUSampler(10),
+                                    temperatureSampler: fixedTemperature(40))
+        owned.automationAllowed = true
+        let outcome = waitFor { completion in owned.bootstrap(completion: completion) }
+        check(outcome == .currentlyOwned, "a marker of this process should be adopted, got \(outcome)")
+        check((owned.autoOffRemainingSeconds() ?? -1) > 119 * 60,
+              "an adopted session must restart its countdown, remaining \(owned.autoOffRemainingSeconds() ?? -1) s")
+        check(abs((store.load()?.enabledAt.timeIntervalSinceNow ?? 999)) < 5,
+              "the adopted start time must be saved as now")
+
+        try? store.save(OwnershipRecord(pid: Int32.max, processStartTime: 1, enabledAt: threeHoursAgo))
+        let staleBackend = FakePowerBackend(reading: PowerReading(sleepDisabled: true))
+        let stale = PowerController(backend: staleBackend, store: store, cpuSampler: FixedCPUSampler(10),
+                                    temperatureSampler: fixedTemperature(40))
+        stale.automationAllowed = true
+        let staleOutcome = waitFor { completion in stale.bootstrap(completion: completion) }
+        check(staleOutcome == .staleMarker, "a dead owner's marker should be stale, got \(staleOutcome)")
+        let adopt = waitFor { completion in stale.resolveStaleMarker(.keepAndAdopt, completion: completion) }
+        check(adopt == .succeeded, "keeping and adopting the stale session should succeed")
+        check((stale.autoOffRemainingSeconds() ?? -1) > 119 * 60,
+              "an adopted stale session must restart its countdown, remaining \(stale.autoOffRemainingSeconds() ?? -1) s")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+    }
+
+    /// Automation is gated by the complete passwordless rule. Only `onAndOff` counts.
+    private static func testRuleGatesAutomation() {
+        check(PasswordlessRuleState.onAndOff.canAutomate, "a complete rule must allow automation")
+        check(!PasswordlessRuleState.offOnly.canAutomate, "an off-only rule must not allow automation")
+        check(!PasswordlessRuleState.none.canAutomate, "no rule must not allow automation")
+        // Runtime gate used by auto-enable and the auto-off timer. An unknown state counts as no rule.
+        check(AutoTriggerPolicy.automationAllowed(ruleState: nil) == false,
+              "an unknown rule state must not allow automation")
+        check(AutoTriggerPolicy.automationAllowed(ruleState: PasswordlessRuleState.none) == false,
+              "no rule must not allow automatic turn-on")
+        check(AutoTriggerPolicy.automationAllowed(ruleState: PasswordlessRuleState.offOnly) == false,
+              "an off-only rule must not allow automatic turn-on")
+        check(AutoTriggerPolicy.automationAllowed(ruleState: PasswordlessRuleState.onAndOff),
+              "a complete rule must allow automatic turn-on")
+    }
+
+    /// Writes an explicit auto-off duration into the isolated preferences. The default is off.
+    private static func setAutoOff(minutes: Int) {
+        var settings = Settings.current
+        settings.autoOffMinutes = minutes
+        Settings.save(settings)
+    }
+
+    /// The timer and automation follow the complete rule at runtime. Without it the
+    /// countdown never starts, never expires into a question, and shows no remaining time.
+    /// Safety cutoffs keep working either way.
+    private static func testRuntimeRuleGating() {
+        setAutoOff(minutes: 120)
+        let temporaryStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
+        let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        var now = Date()
+        let controller = PowerController(backend: backend, store: store, cpuSampler: FixedCPUSampler(10),
+                                         temperatureSampler: fixedTemperature(40), clock: { now })
+        _ = waitFor { completion in controller.bootstrap(completion: completion) }
+        _ = waitFor { completion in controller.enableSleep(completion: completion) }
+        now = now.addingTimeInterval(3 * 3600)
+        var prompts = 0
+        controller.onTimerExpired = { prompts += 1 }
+
+        check(controller.automationAllowed == false, "the timer gate must start closed")
+        let closed: CutoffDecision? = waitFor { completion in controller.sampleNow { completion($0) } }
+        check(closed?.reason != .timer, "without the complete rule an expired timer must not cut off")
+        check(prompts == 0, "without the complete rule the timer question must not be asked, asked \(prompts) times")
+        check(controller.autoOffRemainingSeconds() == nil, "without the complete rule no countdown may be shown")
+
+        controller.automationAllowed = true
+        check(controller.autoOffRemainingSeconds() == 0, "with the complete rule the countdown must be shown")
+        let open: CutoffDecision? = waitFor { completion in controller.sampleNow { completion($0) } }
+        check(open?.reason == .timer && prompts == 1,
+              "with the complete rule an expired timer must ask once, got \(String(describing: open?.reason)), asked \(prompts) times")
+
+        controller.automationAllowed = false
+        check(controller.autoOffRemainingSeconds() == nil, "removing the rule must hide the countdown at once")
+        try? FileManager.default.removeItem(at: temporaryStoreDirectory)
+
+        // A red CPU streak still cuts sleep prevention off without the complete rule.
+        let safetyDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
+        let safetyBackend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
+        let safety = PowerController(backend: safetyBackend,
+                                     store: OwnershipStore(fileURL: safetyDirectory.appendingPathComponent("state.json")),
+                                     cpuSampler: FixedCPUSampler(100),
+                                     temperatureSampler: fixedTemperature(40))
+        _ = waitFor { completion in safety.bootstrap(completion: completion) }
+        _ = waitFor { completion in safety.enableSleep(completion: completion) }
+        var lastCutoff: CutoffDecision?
+        for _ in 0..<max(1, Settings.current.consecutiveSamples) {
+            lastCutoff = waitFor { completion in safety.sampleNow { completion($0) } }
+        }
+        check(lastCutoff?.reason == .cpu,
+              "a safety cutoff must work without the complete rule, got \(String(describing: lastCutoff?.reason))")
+        try? FileManager.default.removeItem(at: safetyDirectory)
+    }
+
+    /// The default auto-off is off. The self-test runs on its own preferences suite,
+    /// never on the user's standard domain.
+    private static func testAutoOffDefaultIsOffAndIsolated() {
+        check(AppSettings().autoOffMinutes == 0, "the default auto-off must be off (0)")
+        check(AutoOffOption(rawValue: 0) == .off, "off must be a valid auto-off option")
+        // A fresh suite shows only the registered default, not values earlier checks wrote.
+        let freshName = "com.heatguard.selftest.defaults.\(UUID().uuidString)"
+        if let fresh = UserDefaults(suiteName: freshName) {
+            let previous = Settings.defaults
+            Settings.defaults = fresh
+            Settings.registerDefaults()
+            check(Settings.current.autoOffMinutes == 0, "the registered default auto-off must be off (0)")
+            Settings.defaults = previous
+            fresh.removePersistentDomain(forName: freshName)
+        } else {
+            check(false, "could not create a fresh preferences suite for the default check")
+        }
+        check(Settings.defaults !== UserDefaults.standard,
+              "the self-test must not read or write the user's standard preferences")
+    }
+
+    /// The grace period and the old AI-start and countdown wording are gone in every language.
+    private static func testGraceAndOldPromptKeysRemoved() {
+        let removed = ["settings.auto.grace", "settings.auto.grace.60", "settings.auto.grace.prefix",
+                       "settings.auto.help", "prompt.ai.title", "prompt.ai.body",
+                       "prompt.suspend.countdown", "prompt.confirm.countdown"]
+        let retiredWording = ["寬限", "猶予", "유예", "指定程式", "指定したアプリ", "grace"]
+        for language in LocalizationTable.supportedLanguages {
+            for key in removed {
+                check(LocalizationTable.rawValue(key, language: language) == key,
+                      "\(key) must be removed from \(language)")
+            }
+            for key in ["settings.auto.turnOff", "auto.off.body", "stop.autoTrigger", "settings.auto.enable"] {
+                let text = LocalizationTable.rawValue(key, language: language)
+                check(!retiredWording.contains(where: { text.lowercased().contains($0.lowercased()) }),
+                      "\(key) must not mention the grace period in \(language): \(text)")
+            }
+        }
+    }
+
+    /// Prompt choices and the countdown labels exist in every language, and the countdown has its number.
+    private static func testPromptChoicesAndCountdownKeys() {
+        for language in LocalizationTable.supportedLanguages {
+            for key in ["settings.auto.requiresRule", "prompt.aiRunning", "prompt.exit.title", "prompt.exit.body",
+                        "prompt.option.keep", "prompt.option.stopNow", "prompt.option.extend1", "prompt.option.extend2",
+                        "prompt.option.suspend", "notice.aiExited.body", "hover.autoOff", "hover.remaining",
+                        "hover.unavailable", "hover.sleeping", "hover.external", "hover.cpuTemp", "hover.cpuLoad",
+                        "hover.activeTime", "hover.power"] {
+                check(LocalizationTable.rawValue(key, language: language) != key,
+                      "\(key) must exist in \(language)")
+            }
+            for key in ["prompt.exit.countdown", "prompt.timer.countdown", "prompt.timer.body", "hover.remaining", "prompt.aiRunning"] {
+                let text = LocalizationTable.rawValue(key, language: language)
+                check(text.components(separatedBy: "%@").count == 2,
+                      "\(key) must take exactly one value in \(language)")
+            }
+        }
+    }
+
+    /// The one-line menu status, the Settings threshold hint and the manual update button
+    /// exist in every language, and the retired menu and About keys are gone.
+    private static func testMenuStatusAndSettingsHintKeys() {
+        for language in LocalizationTable.supportedLanguages {
+            for key in ["menu.status.active", "menu.status.activeTimer", "menu.status.activeAI",
+                        "menu.status.aiGeneric", "settings.thresholds.help", "settings.updates.manual"] {
+                check(LocalizationTable.rawValue(key, language: language) != key,
+                      "\(key) must exist in \(language)")
+            }
+            check(LocalizationTable.rawValue("menu.status.activeTimer", language: language).contains("%@"),
+                  "menu.status.activeTimer must take the remaining time in \(language)")
+            check(LocalizationTable.rawValue("menu.status.activeAI", language: language).contains("%@"),
+                  "menu.status.activeAI must take the AI names in \(language)")
+            for key in ["menu.status.enabled", "menu.status.enabledOwned", "menu.autoTimer.remaining",
+                        "menu.autoTimer.otherOwner", "menu.checkUpdates", "about.charity"] {
+                check(LocalizationTable.rawValue(key, language: language) == key,
+                      "\(key) must be removed from \(language)")
+            }
+        }
     }
 
     private static func testMacmonTemperatureParsing() {

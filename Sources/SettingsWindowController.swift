@@ -21,18 +21,24 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     var onSave: ((AppSettings) -> Void)?
     /// Installs the rule, or upgrades an off-only rule. The app delegate asks for the password.
     var onInstallRule: (() -> Void)?
+    /// Runs the manual update check from the icon next to the automatic-check box. The app delegate performs it.
+    var onCheckForUpdates: (() -> Void)?
     /// Removes the rule. The app delegate confirms before doing so.
     var onRemoveRule: (() -> Void)?
-    /// Installs the rule when the user presses OK, without the explanation sheet.
-    var onQuickInstallRule: (() -> Void)?
     /// Whether HeatGuard starts at login. Set by the app delegate before the window opens.
     var launchAtLogin = false
     /// Applied when the user presses OK and the checkbox differs from `launchAtLogin`.
     var onLaunchAtLoginChanged: ((Bool) -> Void)?
     /// Refreshed by the app delegate when the window opens.
+    /// Changing it (for example after an install from this window) updates the row and re-applies the gating at once.
     var ruleState: PasswordlessRuleState = .none {
-        didSet { updateRuleRow() }
+        didSet {
+            updateRuleRow()
+            updateEnablement()
+        }
     }
+    /// AI tools running when the window opens, shown in the gray note under "AI 使用中時自動開啟".
+    var detectedAINames: [String] = []
 
     private let sidebar = NSTableView()
     private let paneContainer = NSView()
@@ -47,10 +53,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let unpluggedEnabled = NSButton(checkboxWithTitle: L("settings.unplug"), target: nil, action: nil)
     private let timerPopup = NSPopUpButton()
     private let languagePopup = NSPopUpButton()
-    /// Tag order matches `languageChoices`; tag 0 means follow the system language.
-    private let languageChoices = ["", "zh-Hant", "en", "ja", "ko"]
 
     private let autoEnabled = NSButton(checkboxWithTitle: L("settings.auto.enable"), target: nil, action: nil)
+    private lazy var detectedCaption: NSTextField = caption("")
     private let autoOffChecked = NSButton(checkboxWithTitle: L("settings.auto.turnOff"), target: nil, action: nil)
     private let claudeCodeChecked = NSButton(checkboxWithTitle: L("settings.auto.claudeCode"), target: nil, action: nil)
     private let codexChecked = NSButton(checkboxWithTitle: L("settings.auto.codex"), target: nil, action: nil)
@@ -60,20 +65,23 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     private let cursorChecked = NSButton(checkboxWithTitle: L("settings.auto.cursor"), target: nil, action: nil)
     private let windsurfChecked = NSButton(checkboxWithTitle: L("settings.auto.windsurf"), target: nil, action: nil)
     private let vscodeChecked = NSButton(checkboxWithTitle: L("settings.auto.vscode"), target: nil, action: nil)
-    private let gracePopup = NSPopUpButton()
+    /// Grey hint shown while the passwordless rule is not complete and automation is gated.
+    private lazy var ruleRequiredCaption: NSTextField = caption(L("settings.auto.requiresRule"))
 
     private let notifyEnabled = NSButton(checkboxWithTitle: L("settings.notify"), target: nil, action: nil)
     private let ruleStatusLabel = NSTextField(labelWithString: "")
     private let ruleButton = NSButton(title: "", target: nil, action: nil)
 
     private let launchAtLoginChecked = NSButton(checkboxWithTitle: L("settings.launchAtLogin"), target: nil, action: nil)
+    private let updateCheckChecked = NSButton(checkboxWithTitle: L("settings.updates.auto"), target: nil, action: nil)
+    private let checkUpdatesButton = NSButton(title: "", target: nil, action: nil)
     private let autoTimerChecked = NSButton(checkboxWithTitle: L("settings.autoTimer"), target: nil, action: nil)
     private let lastStopLabel = NSTextField(wrappingLabelWithString: "")
 
     private let resetThresholdsButton = NSButton(title: L("button.reset"), target: nil, action: nil)
 
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 470),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = L("settings.title")
         window.isReleasedWhenClosed = false
@@ -195,13 +203,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
     // MARK: - Panes
 
     private func configureControls() {
-        for seconds in [60, 120, 300, 600] {
-            gracePopup.addItem(withTitle: L("settings.auto.grace.\(seconds)"))
-            gracePopup.lastItem?.tag = seconds
-        }
-        // Language names are shown in their own script, so they stay readable whatever the UI language is.
-        for (tag, title) in [(0, L("settings.language.system")), (1, "繁體中文"), (2, "English"), (3, "日本語"), (4, "한국어")] {
-            languagePopup.addItem(withTitle: title)
+        // Tag is the index into `LocalizationTable.languageChoices`; names come from `languageMenuName`.
+        for (tag, choice) in LocalizationTable.languageChoices.enumerated() {
+            languagePopup.addItem(withTitle: LocalizationTable.languageMenuName(choice))
             languagePopup.lastItem?.tag = tag
         }
         // The timer is a checkbox plus a duration; "off" is the unchecked state.
@@ -220,11 +224,19 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         ruleButton.bezelStyle = .rounded
         ruleButton.target = self
         ruleButton.action = #selector(ruleButtonPressed)
+        let updateTitle = L("settings.updates.manual")
+        checkUpdatesButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: updateTitle)
+        checkUpdatesButton.isBordered = false
+        checkUpdatesButton.imagePosition = .imageOnly
+        checkUpdatesButton.toolTip = updateTitle
+        checkUpdatesButton.setAccessibilityLabel(updateTitle)
+        checkUpdatesButton.target = self
+        checkUpdatesButton.action = #selector(checkUpdatesPressed)
         resetThresholdsButton.bezelStyle = .rounded
         resetThresholdsButton.target = self
         resetThresholdsButton.action = #selector(resetThresholds)
         autoChildren = [claudeCodeChecked, codexChecked, hermesChecked, ollamaChecked,
-                        antigravityChecked, cursorChecked, windsurfChecked, vscodeChecked, gracePopup]
+                        antigravityChecked, cursorChecked, windsurfChecked, vscodeChecked]
     }
 
     private func makeGeneralPane() -> NSView {
@@ -232,8 +244,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             row([label(L("settings.language")), languagePopup]),
             caption(L("settings.language.restart")),
             launchAtLoginChecked,
+            updateCheckRow(),
             divider(),
-            row([autoTimerChecked, timerPopup]),
             row([batteryEnabled, batteryField, label("%")]),
             unpluggedEnabled,
             divider(),
@@ -251,12 +263,18 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 24
-        let grace = row([label(L("settings.auto.grace.prefix")), gracePopup, label(L("settings.auto.grace.suffix"))])
+        // The passwordless rule comes first: everything below it needs the rule to be complete.
         return pane([
+            row([label(L("settings.rule.label")), ruleStatusLabel, ruleButton]),
+            caption(L("settings.rule.help")),
+            divider(),
+            ruleRequiredCaption,
+            detectedCaption,
             autoEnabled,
             autoOffChecked,
-            caption(L("settings.auto.help")),
-            indent(pane([grid, grace], inset: 0)),
+            indent(pane([grid], inset: 0)),
+            divider(),
+            row([autoTimerChecked, timerPopup]),
         ])
     }
 
@@ -264,9 +282,6 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         pane([
             notifyEnabled,
             caption(L("settings.notify.help")),
-            divider(),
-            row([label(L("settings.rule.label")), ruleStatusLabel, ruleButton]),
-            caption(L("settings.rule.help")),
         ])
     }
 
@@ -301,6 +316,7 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             inputRow(titles[2], "yellowTemperature", "\(defaults.yellowTemperature)°C"),
             inputRow(titles[3], "redTemperature", "\(defaults.redTemperature)°C"),
             inputRow(titles[4], "consecutiveSamples", "\(defaults.consecutiveSamples)"),
+            caption(L("settings.thresholds.help")),
             reset,
             caption(L("settings.samples.help", String(intervalSeconds()), String(intervalSeconds()))),
         ])
@@ -391,12 +407,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         batteryEnabled.state = settings.batteryCutoffEnabled ? .on : .off
         unpluggedEnabled.state = settings.turnOffWhenUnplugged ? .on : .off
         autoTimerChecked.state = settings.autoOffMinutes > 0 ? .on : .off
-        timerPopup.selectItem(withTag: settings.autoOffMinutes > 0 ? settings.autoOffMinutes : AppSettings().autoOffMinutes)
+        // While the timer is off the popup still needs a real duration to show (2 hours, as before).
+        timerPopup.selectItem(withTag: settings.autoOffMinutes > 0 ? settings.autoOffMinutes : AutoOffOption.twoHours.rawValue)
         launchAtLoginChecked.state = launchAtLogin ? .on : .off
-        let savedLanguage = LocalizationTable.languageOverride
-        languagePopup.selectItem(withTag: languageChoices.firstIndex(of: savedLanguage) ?? 0)
+        languagePopup.selectItem(withTag: LocalizationTable.languageChoices.firstIndex(of: LocalizationTable.languageOverride) ?? 0)
 
         autoEnabled.state = settings.autoTriggerEnabled ? .on : .off
+        refreshDetectedCaption()
         autoOffChecked.state = settings.autoTriggerTurnOff ? .on : .off
         let watched = Set(settings.autoTriggerItems)
         func checkbox(_ group: [TriggerItem]) -> NSControl.StateValue {
@@ -413,11 +430,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         let presetTokens = Set(TriggerPresets.all.map(\.token))
         let retired = TriggerPresets.retiredTokens
         preservedCustomTokens = settings.autoTriggerItems.filter { !presetTokens.contains($0) && !retired.contains($0) }
-        // Show the nearest offered value, so what is shown is exactly what gets saved.
-        let grace = [60, 120, 300, 600].min { abs($0 - settings.autoTriggerGraceSeconds) < abs($1 - settings.autoTriggerGraceSeconds) } ?? 120
-        gracePopup.selectItem(withTag: grace)
 
         notifyEnabled.state = settings.notificationsEnabled ? .on : .off
+        updateCheckChecked.state = settings.autoUpdateCheckEnabled ? .on : .off
         updateRuleRow()
         updateEnablement()
     }
@@ -434,13 +449,30 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         lastStopLabel.textColor = .secondaryLabelColor
     }
 
-    /// Battery % is only editable while its checkbox is on; the watch list and
-    /// grace period are only editable while either automatic option is on.
+    /// Automation (both AI checkboxes, the watch list and the auto-off timer) needs the
+    /// passwordless rule to be complete. Without it those controls are greyed out and the
+    /// hint says why. Only enablement changes here: checkbox states stay as loaded, so
+    /// OK saves exactly what was stored. Battery % is editable only while its checkbox is on.
     private func updateEnablement() {
+        let ruleReady = ruleState.canAutomate
         batteryField.isEnabled = batteryEnabled.state == .on
-        timerPopup.isEnabled = autoTimerChecked.state == .on
-        let watching = autoEnabled.state == .on || autoOffChecked.state == .on
+        autoEnabled.isEnabled = ruleReady
+        autoOffChecked.isEnabled = ruleReady
+        autoTimerChecked.isEnabled = ruleReady
+        timerPopup.isEnabled = ruleReady && autoTimerChecked.state == .on
+        let watching = ruleReady && (autoEnabled.state == .on || autoOffChecked.state == .on)
         autoChildren.forEach { $0.isEnabled = watching }
+        ruleRequiredCaption.isHidden = ruleReady
+        refreshDetectedCaption()
+    }
+
+    /// Gray note above the AI checkbox: which AI tools were running when the window opened.
+    /// Shown only while automatic turn-on is checked and the passwordless rule is complete.
+    private func refreshDetectedCaption() {
+        detectedCaption.isHidden = autoEnabled.state != .on || !ruleState.canAutomate
+        detectedCaption.stringValue = detectedAINames.isEmpty
+            ? L("settings.auto.detected.none")
+            : L("settings.auto.detected", detectedAINames.joined(separator: ", "))
     }
 
     /// One button: install when the rule is missing or off-only, remove once it is complete.
@@ -453,6 +485,19 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         updateEnablement()
     }
 
+    /// The automatic-check box with the manual-check icon right after it.
+    private func updateCheckRow() -> NSStackView {
+        let stack = NSStackView(views: [updateCheckChecked, checkUpdatesButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        return stack
+    }
+
+    @objc private func checkUpdatesPressed() {
+        onCheckForUpdates?()
+    }
+
     @objc private func ruleButtonPressed() {
         if ruleState == .onAndOff {
             onRemoveRule?()
@@ -461,13 +506,13 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         }
     }
 
+    /// OK only saves. It never installs or changes the passwordless rule, so no
+    /// administrator prompt can appear from an unrelated setting.
     @objc private func confirmSettings() {
-        save(installIfNeeded: true)
+        save()
     }
 
-    /// Saves the form. OK also installs the passwordless permission when it is not
-    /// complete yet; the administrator password dialog is the only prompt.
-    private func save(installIfNeeded: Bool) {
+    private func save() {
         func integer(_ key: String) -> Int? {
             Int(fields[key]?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
@@ -492,8 +537,8 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
         settings.autoOffMinutes = autoTimerChecked.state == .on ? timerPopup.selectedTag() : 0
         settings.autoTriggerEnabled = autoEnabled.state == .on
         settings.autoTriggerTurnOff = autoOffChecked.state == .on
-        settings.autoTriggerGraceSeconds = gracePopup.selectedTag()
         settings.notificationsEnabled = notifyEnabled.state == .on
+        settings.autoUpdateCheckEnabled = updateCheckChecked.state == .on
 
         // Presets first, then the custom entries kept from before; duplicates are dropped.
         var watched: [String] = []
@@ -521,12 +566,9 @@ final class SettingsWindowController: NSObject, NSTableViewDataSource, NSTableVi
             onLaunchAtLoginChanged?(launchAtLoginChecked.state == .on)
         }
         settings.save()
-        LocalizationTable.languageOverride = languageChoices[languagePopup.selectedTag()]
+        LocalizationTable.languageOverride = LocalizationTable.languageChoices[languagePopup.selectedTag()]
         onSave?(settings)
         window.orderOut(nil)
-        if installIfNeeded, ruleState != .onAndOff {
-            onQuickInstallRule?()
-        }
     }
 
     private func showValidationError(_ message: String) {

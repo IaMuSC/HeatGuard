@@ -22,15 +22,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.2</string>
+	<string>1.1.3</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>HGSponsorURLKofi</key>
 	<string>SPONSOR_URL_TBD</string>
 	<key>HGSponsorURLLocal</key>
 	<string>SPONSOR_URL_TBD</string>
 	<key>HeatGuardProjectURL</key>
-	<string>https://github.com/OWNER/HeatGuard</string>
+	<string>https://github.com/IaMuSC/HeatGuard</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>

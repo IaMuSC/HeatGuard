@@ -12,6 +12,8 @@ public enum PasswordlessRuleState: Equatable {
     public var allowsOff: Bool { self == .offOnly || self == .onAndOff }
     public var allowsOn: Bool { self == .onAndOff }
     public var needsUpgrade: Bool { self == .offOnly }
+    /// Automation (auto on/off, the auto-off timer) needs both directions without a password.
+    public var canAutomate: Bool { self == .onAndOff }
     /// Localization key suffix for the Settings status line.
     public var labelKey: String {
         switch self {
@@ -86,8 +88,12 @@ public enum SudoersInstaller {
         let target = command.joined(separator: " ")
         for rawLine in sudoListOutput.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.contains("NOPASSWD:") else { continue }
-            if line.contains(target) {
+            // Entries look like "(root) NOPASSWD: <cmd>, <cmd>". Each comma-separated
+            // command must equal the target exactly, so "disablesleep 10" or extra
+            // arguments never count as a match for "disablesleep 1".
+            guard let tag = line.range(of: "NOPASSWD:") else { continue }
+            let commands = line[tag.upperBound...].split(separator: ",")
+            if commands.contains(where: { $0.trimmingCharacters(in: .whitespaces) == target }) {
                 return true
             }
         }

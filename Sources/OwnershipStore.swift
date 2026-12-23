@@ -13,6 +13,16 @@ public struct OwnershipRecord: Codable, Equatable {
     }
 }
 
+public enum OwnershipStoreError: Error, LocalizedError {
+    case unknownProcessStartTime
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownProcessStartTime: return L("error.processStartTime")
+        }
+    }
+}
+
 /// Stores only HeatGuard's own ownership record. The presence of this file
 /// does not mean HeatGuard should disable a state owned by another process.
 public struct OwnershipStore {
@@ -34,6 +44,9 @@ public struct OwnershipStore {
     }
 
     public func save(_ record: OwnershipRecord) throws {
+        // A zero start time can never match a live process (see sameStartTime), so
+        // such a record would be unclaimable later. Refuse to write it.
+        guard record.processStartTime > 0 else { throw OwnershipStoreError.unknownProcessStartTime }
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory,
                                                 withIntermediateDirectories: true,
@@ -69,8 +82,10 @@ public struct OwnershipStore {
         if !Self.processIsAlive(record.pid) {
             return true
         }
+        // Records from older builds may carry no start time. They cannot be matched to a
+        // process, so they count as stale (the user decides) instead of blocking every launch.
+        guard record.processStartTime > 0 else { return true }
         if let observed = Self.processStartTime(pid: record.pid),
-           record.processStartTime > 0,
            abs(observed - record.processStartTime) > Self.processStartTimeTolerance {
             return true
         }

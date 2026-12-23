@@ -70,8 +70,9 @@ public enum TriggerPresets {
 public struct AutoTriggerState: Equatable {
     /// Whether any trigger was running at the previous evaluation.
     public var wasActive = false
-    /// Last evaluation at which a trigger was running while sleep prevention was on.
-    public var lastActiveAt: Date?
+    /// Set when a watched tool ran while HeatGuard held sleep prevention. Cleared
+    /// on every exit, so the exit prompt needs a fresh run of a watched tool.
+    public var ranWhileHeld = false
     /// Set once an enable was attempted for the current active run, so a
     /// cancelled password prompt is not repeated every poll.
     public var attemptedForRun = false
@@ -88,20 +89,20 @@ public enum AutoTriggerAction: Equatable {
 public enum AutoTriggerPolicy {
     /// Decides what one poll should do. Enabling needs a rising edge (nothing
     /// running -> something running) so a manual "off" is never overridden while
-    /// the trigger keeps running. Disabling needs sleep prevention on, a watched
-    /// tool that ran while it was on, and that tool gone for the whole grace period.
-    /// A session that no watched tool ran during is never switched off.
+    /// the trigger keeps running. `.disable` is returned once, on the poll where a
+    /// watched tool that ran while sleep prevention was on has exited (no grace
+    /// period). A session that no watched tool ran during is never asked about.
     public static func evaluate(active: Bool,
                                 sleepDisabled: Bool,
-                                now: Date,
-                                graceSeconds: Int,
                                 state: inout AutoTriggerState) -> AutoTriggerAction {
         if active {
             if !state.wasActive {
                 state.attemptedForRun = false
             }
             state.wasActive = true
-            state.lastActiveAt = sleepDisabled ? now : nil
+            if sleepDisabled {
+                state.ranWhileHeld = true
+            }
             if !sleepDisabled && !state.attemptedForRun {
                 state.attemptedForRun = true
                 return .enable
@@ -109,15 +110,26 @@ public enum AutoTriggerPolicy {
             return .none
         }
 
+        let exited = state.wasActive
+        let ran = state.ranWhileHeld
         state.wasActive = false
-        guard sleepDisabled, let lastActiveAt = state.lastActiveAt else {
-            state.lastActiveAt = nil
-            return .none
-        }
-        if now.timeIntervalSince(lastActiveAt) >= Double(graceSeconds) {
-            return .disable
-        }
-        return .none
+        state.ranWhileHeld = false
+        return exited && ran && sleepDisabled ? .disable : .none
+    }
+
+    /// Automatic turn-on, the auto-off timer and the exit question all need the complete
+    /// passwordless rule at runtime. An unknown state (nil, not checked yet) counts as no rule.
+    public static func automationAllowed(ruleState: PasswordlessRuleState?) -> Bool {
+        (ruleState ?? .none).canAutomate
+    }
+
+    /// The exit question (Prompt B) is offered only when its setting is on, the
+    /// passwordless rule covers both directions (so the turn-off cannot prompt for
+    /// a password), and HeatGuard itself holds the session.
+    public static func exitPromptAllowed(turnOffEnabled: Bool,
+                                         ruleState: PasswordlessRuleState,
+                                         ownsSession: Bool) -> Bool {
+        turnOffEnabled && ruleState.canAutomate && ownsSession
     }
 
     /// Automatic enable must never start a session that a safety cutoff would

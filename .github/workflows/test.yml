@@ -1,0 +1,20 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    # The self-test never runs pmset, sudo, or touches the real power state.
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run self-test
+        run: ./Tests/run-tests.sh

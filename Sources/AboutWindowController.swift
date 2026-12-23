@@ -56,6 +56,8 @@ final class AboutWindowController: NSObject {
         root.spacing = 18
         root.edgeInsets = NSEdgeInsets(top: 24, left: 24, bottom: 24, right: 24)
         window.contentView = root
+        // Fit the window to the rows, which vary with the sponsor and charity links.
+        window.setContentSize(root.fittingSize)
         window.center()
     }
 

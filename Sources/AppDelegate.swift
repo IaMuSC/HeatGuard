@@ -1,4 +1,5 @@
 import Cocoa
+import CoreServices
 import ServiceManagement
 import UserNotifications
 import Darwin
@@ -10,9 +11,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var settingsWindow: SettingsWindowController?
     private var aboutWindow: AboutWindowController?
     private var pollTimer: DispatchSourceTimer?
+    /// True once the 5-minute auto-off notice has been sent for the current session.
+    private var warnedAutoOffSoon = false
     private var signalSources: [DispatchSourceSignal] = []
     private var powerOffObserver: NSObjectProtocol?
-    private var ruleStatus: PasswordlessRuleState?
+    /// nil until the first check finishes. Every change here also drives the controller's
+    /// timer gate, so the timer follows an install or removal at once.
+    private var ruleStatus: PasswordlessRuleState? {
+        didSet { controller.automationAllowed = AutoTriggerPolicy.automationAllowed(ruleState: ruleStatus) }
+    }
     /// Desktop widget, created the first time the display mode shows it.
     private var capybaraWidget: CapybaraWidget?
     /// Walk-cycle frame shown next; advanced by `capybaraTimer`.
@@ -31,9 +38,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var hoverSource: HoverSource?
     private var statusHoverTracker: HoverTrackingView?
     private var didAskAboutStaleMarker = false
-    private var sampleInFlight = false
+    private var sampleGate = SampleGate()
+    /// A sample still unanswered after this long is abandoned so polling resumes.
+    /// It is longer than the worst legitimate sample (pmset, macmon, and a sudo call).
+    private static let sampleWatchdogSeconds: TimeInterval = 60
+    private var sleepWakeObservers: [NSObjectProtocol] = []
     private var terminationInProgress = false
     private var terminationApproved = false
+    /// Set only by the menu's 結束 item. A password prompt during quit is allowed only for this explicit choice.
+    private var userRequestedQuit = false
+    /// Set when logout, shutdown or restart is known to be underway (power-off notice or quit reason).
+    private var systemTerminationNoticed = false
     private var lastPresentedWarning: String?
     private var lastCutoffNotice: CutoffReason?
     private var notificationDelegateInstalled = false
@@ -43,9 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var triggerMonitor: AutoTriggerMonitor?
     private var triggerState = AutoTriggerState()
     private var lastTriggerMatches: [String] = []
+    /// The question window currently on screen (AI detected, or timer expired), if any.
+    private var activePrompt: SessionPromptWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.registerDefaults()
+        controller.onTimerExpired = { [weak self] in
+            DispatchQueue.main.async { self?.presentTimerPrompt() }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = menu
         menu.delegate = self
@@ -60,10 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         installTerminationSignalHandlers()
         installPowerOffObserver()
-        // The rule check spawns `stat` and `visudo`. It is only needed to label a
-        // menu item, so it runs when the menu is first opened rather than at
-        // launch; launch now only spends the one `pmset -g` read that bootstrap
-        // requires.
+        installSleepWakeObservers()
+        // The auto-off timer and automation run only with the complete rule, so its
+        // state is checked here. The check is asynchronous and does not block launch;
+        // until it answers, the timer and automation stay off.
+        refreshRuleStatusIfNeeded()
         controller.bootstrap { [weak self] outcome in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -81,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         configureAutoTrigger()
         applyDisplayMode()
         refreshMenu()
+        checkForUpdatesAutomatically()
         logStartupMetrics()
     }
 
@@ -112,10 +134,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if terminationApproved { return .terminateNow }
         guard !terminationInProgress else { return .terminateCancel }
         terminationInProgress = true
-        controller.restoreIfOwned(for: .quit, allowPrompt: true) { [weak self] result in
+        if TerminationPolicy.isSystemTermination(quitReason: currentQuitReason(),
+                                                 powerOffNoticed: systemTerminationNoticed) {
+            systemTerminationNoticed = true
+        }
+        // Only the menu's 結束 may ask for the password. Any other quit (Dock, Activity
+        // Monitor, an unrecognized logout) restores without a prompt; a failed restore keeps the record.
+        let system = systemTerminationNoticed
+        let prompt = userRequestedQuit && !system
+        controller.restoreIfOwned(for: system ? .logoutOrShutdown : .quit, allowPrompt: prompt) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.reportRestore(result, showDialog: true)
+                self.reportRestore(result, showDialog: !system)
                 self.terminationApproved = true
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
@@ -129,11 +159,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let powerOffObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver)
         }
+        for observer in sleepWakeObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         guard !terminationApproved else { return }
         // Last-resort attempt for termination paths that bypass the normal quit request.
-        controller.restoreIfOwned(for: .applicationWillTerminate, allowPrompt: true) { [weak self] result in
+        let system = TerminationPolicy.isSystemTermination(quitReason: currentQuitReason(),
+                                                           powerOffNoticed: systemTerminationNoticed)
+        controller.restoreIfOwned(for: system ? .logoutOrShutdown : .applicationWillTerminate,
+                                  allowPrompt: false) { [weak self] result in
             DispatchQueue.main.async { self?.reportRestore(result, showDialog: false) }
         }
+    }
+
+    /// The `keyAEQuitReason` of the quit Apple event being handled, if AppKit supplied one.
+    private func currentQuitReason() -> UInt32? {
+        guard let reason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(truncatingIfNeeded: kAEQuitReason)) else { return nil }
+        return reason.enumCodeValue
+    }
+
+    /// The menu's 結束 item. Marks the quit as the user's own choice, so the restore may ask for the password.
+    @objc private func quitFromMenu() {
+        userRequestedQuit = true
+        NSApp.terminate(nil)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -153,13 +202,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func sampleNow() {
-        guard !sampleInFlight else { return }
-        sampleInFlight = true
+        guard let ticket = sampleGate.begin() else { return }
+        // If the sample never answers, free the gate so polling and the auto-off retry continue.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sampleWatchdogSeconds) { [weak self] in
+            guard let self, self.sampleGate.current == ticket else { return }
+            self.sampleGate.abandon()
+        }
         controller.sampleNow { [weak self] decision in
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.sampleInFlight = false
+                // A late answer from an abandoned sample is dropped here.
+                guard let self, self.sampleGate.finish(ticket) else { return }
                 self.handleSampleResult(decision)
+                self.warnIfAutoOffSoon()
                 // While the menu is closed only the status-bar glyph and
                 // tooltip need updating. While it is open the countdown and
                 // readings stay live, as they did before.
@@ -172,6 +226,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func handleSampleResult(_ decision: CutoffDecision?) {
+        // The session ended somewhere else (manual off, quit): its question is stale.
+        if activePrompt != nil, !controller.ownsSleepDisabled {
+            activePrompt?.close()
+            activePrompt = nil
+        }
+        // Safety priority: a safety cutoff (heat, load, battery, unplugged) closes any question at once.
+        // The timer is excluded: its own question is what the timer decision opens.
+        if let decision, decision.shouldAutoOff, decision.reason != .timer, activePrompt != nil {
+            activePrompt?.close()
+            activePrompt = nil
+        }
         guard let decision else {
             let message = L("error.readState")
             if lastPresentedWarning != message {
@@ -183,11 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         let state = controller.status()
         if state.warning == nil { lastPresentedWarning = nil }
-        if state.pendingAutoOff, let warning = state.warning {
-            if warning != lastPresentedWarning {
-                lastPresentedWarning = warning
-                deliverWarning(warning, showDialog: true)
-            }
+        if state.pendingAutoOff {
+            presentRestoreNeededIfNew()
             return
         }
 
@@ -223,6 +285,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
+    /// A failed automatic turn-off leaves sleep prevention on with no automatic retry.
+    /// The user gets one notification (with a restore action) and a persistent menu line.
+    private func presentRestoreNeededIfNew() {
+        let state = controller.status()
+        guard state.pendingAutoOff, let warning = state.warning, warning != lastPresentedWarning else { return }
+        lastPresentedWarning = warning
+        deliverNotice(L("warning.attention"), body: warning, category: Self.restoreCategory)
+    }
+
+    /// User-initiated restore. Unlike the automatic paths, this may ask for the administrator password.
+    @objc private func restoreSleepNow() {
+        guard controller.ownsSleepDisabled, controller.reading.sleepDisabled else {
+            refreshMenu()
+            return
+        }
+        controller.disableSleep(manual: true, reason: "stop.manual") { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .succeeded:
+                    self.lastPresentedWarning = nil
+                    self.deliverNotice(L("notice.disabled"), body: "")
+                    self.sampleNow()
+                case .cancelled:
+                    self.showAlert(L("error.cancelled"), style: .informational)
+                case .failed(let message):
+                    self.deliverWarning(message, showDialog: true)
+                }
+                self.refreshMenu()
+            }
+        }
+    }
+
     @objc private func selectCapybaraDisplay(_ sender: NSMenuItem) {
         guard let mode = CapybaraDisplayMode(rawValue: sender.tag) else { return }
         var settings = Settings.current
@@ -241,12 +336,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 self.restartTimerOrWarn()
                 self.configureAutoTrigger()
                 self.sampleNow()
+                self.refreshMenu()
             }
         }
         settingsWindow?.ruleState = ruleStatus ?? .none
+        settingsWindow?.detectedAINames = lastTriggerMatches
+        settingsWindow?.onCheckForUpdates = { [weak self] in self?.checkForUpdatesNow() }
         settingsWindow?.onInstallRule = { [weak self] in self?.installPasswordlessRule() }
         settingsWindow?.onRemoveRule = { [weak self] in self?.removePasswordlessRule() }
-        settingsWindow?.onQuickInstallRule = { [weak self] in self?.installPasswordlessRule(showExplanation: false) }
+        refreshRuleStatusIfNeeded()
         settingsWindow?.launchAtLogin = SMAppService.mainApp.status == .enabled
         settingsWindow?.onLaunchAtLoginChanged = { [weak self] enabled in self?.setLaunchAtLogin(enabled) }
         settingsWindow?.show()
@@ -306,31 +404,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let url = SponsorLink.localDestination { NSWorkspace.shared.open(url) }
     }
 
-    /// Installs or upgrades the rule. The administrator password dialog is the only
-    /// step the user confirms; the explanation sheet is skipped when they already pressed OK.
-    private func installPasswordlessRule(showExplanation: Bool = true) {
+    /// Only opens the organization's page. HeatGuard does not collect or route donations.
+    @objc private func openCharity() {
+        NSWorkspace.shared.open(CharityLink.url)
+    }
+
+    /// Automatic check: at most once a day, silent unless a newer release exists,
+    /// and one notification per version. Nothing is downloaded or installed.
+    private func checkForUpdatesAutomatically() {
+        guard Settings.current.autoUpdateCheckEnabled else { return }
+        let now = Date()
+        guard UpdateChecker.isDue(now: now, lastCheck: UpdateChecker.lastCheckDate) else { return }
+        UpdateChecker.lastCheckDate = now
+        UpdateChecker.fetchLatest(currentVersion: UpdateChecker.currentVersion) { [weak self] outcome in
+            DispatchQueue.main.async {
+                guard let self, Settings.current.notificationsEnabled,
+                      case let .updateAvailable(version, pageURL) = outcome,
+                      UpdateChecker.notifiedVersion != version else { return }
+                UpdateChecker.notifiedVersion = version
+                self.deliverNotice(L("update.available.title", version), body: L("update.available.body"),
+                                   openURL: pageURL)
+            }
+        }
+    }
+
+    /// Manual check from the menu. Always runs; failures are reported, not hidden.
+    @objc private func checkForUpdatesNow() {
+        UpdateChecker.fetchLatest(currentVersion: UpdateChecker.currentVersion) { [weak self] outcome in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Triggered from Settings, so bring the app forward so the result alert is in front.
+                NSApp.activate(ignoringOtherApps: true)
+                switch outcome {
+                case let .updateAvailable(version, pageURL):
+                    UpdateChecker.notifiedVersion = version
+                    let alert = NSAlert()
+                    alert.messageText = L("update.available.title", version)
+                    alert.informativeText = L("update.available.body")
+                    alert.alertStyle = .informational
+                    alert.addButton(withTitle: L("update.openPage"))
+                    alert.addButton(withTitle: L("button.cancel"))
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        NSWorkspace.shared.open(pageURL)
+                    }
+                case .upToDate:
+                    self.showAlert(L("update.upToDate", UpdateChecker.currentVersion), style: .informational)
+                case .unavailable:
+                    self.showAlert(L("update.unavailable"), style: .informational)
+                }
+            }
+        }
+    }
+
+    /// Installs or upgrades the rule. Only the explicit 安裝/升級 button reaches this.
+    /// The explanation (what the rule allows, what happens without it) always comes first,
+    /// and Cancel stops before the administrator password dialog.
+    private func installPasswordlessRule() {
         guard let rule = SudoersInstaller.rule(username: NSUserName()) else {
             deliverWarning(L("error.ruleValidation"), showDialog: true)
             return
         }
-        if showExplanation {
-            // 1.1.x installed a rule that only allowed turn-off. Offer the upgrade
-            // explicitly instead of silently failing to install a different rule.
-            let upgradeNeeded = ruleStatus.map { $0.needsUpgrade } ?? true
-            let alert = NSAlert()
-            if upgradeNeeded {
-                alert.messageText = L("rule.upgrade.title")
-                alert.informativeText = L("rule.upgrade.message", SudoersInstaller.path, rule, SudoersInstaller.path)
-                alert.addButton(withTitle: L("rule.upgrade.action"))
-            } else {
-                alert.messageText = L("rule.explain.title")
-                alert.informativeText = L("rule.explain.message", SudoersInstaller.path, rule)
-                alert.addButton(withTitle: L("rule.explain.action"))
-            }
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: L("button.cancel"))
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        // 1.1.x installed a rule that only allowed turn-off. Offer the upgrade
+        // explicitly instead of silently failing to install a different rule.
+        let upgradeNeeded = ruleStatus?.needsUpgrade == true
+        let alert = NSAlert()
+        if upgradeNeeded {
+            alert.messageText = L("rule.upgrade.title")
+            alert.informativeText = L("rule.upgrade.message", SudoersInstaller.path, rule, SudoersInstaller.path)
+                + "\n\n" + L("rule.without")
+            alert.addButton(withTitle: L("rule.upgrade.action"))
+        } else {
+            alert.messageText = L("rule.explain.title")
+            alert.informativeText = L("rule.explain.message", SudoersInstaller.path, rule) + "\n\n" + L("rule.without")
+            alert.addButton(withTitle: L("rule.explain.action"))
         }
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: L("button.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         SudoersInstaller.install(username: NSUserName()) { [weak self] result in
             DispatchQueue.main.async {
@@ -383,6 +533,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             lastTriggerMatches = []
             return
         }
+        // Automation and the exit question both need the rule state, so check it once when watching starts.
+        refreshRuleStatusIfNeeded()
         if triggerMonitor == nil {
             triggerMonitor = AutoTriggerMonitor { [weak self] active, matches in
                 self?.handleTrigger(active: active, matches: matches)
@@ -398,23 +550,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         lastTriggerMatches = matches
         let action = AutoTriggerPolicy.evaluate(active: active,
                                                 sleepDisabled: controller.reading.sleepDisabled,
-                                                now: Date(),
-                                                graceSeconds: settings.autoTriggerGraceSeconds,
                                                 state: &triggerState)
         switch action {
         case .none: break
         case .enable:
-            if settings.autoTriggerEnabled { beginAutoEnable(matches: matches) }
-        case .disable:
-            // Unchecked: the session stays on until the user, the timer or a cutoff ends it.
-            if settings.autoTriggerTurnOff {
-                beginAutoDisable(graceSeconds: settings.autoTriggerGraceSeconds)
+            guard settings.autoTriggerEnabled else { break }
+            if AutoTriggerPolicy.automationAllowed(ruleState: ruleStatus) {
+                beginAutoEnable(matches: matches)
+            } else {
+                // Not attempted and not reported: without the complete rule automatic
+                // turn-on is off. Keep the attempt open so it runs once the rule is known.
+                triggerState.attemptedForRun = false
             }
+        case .disable:
+            // A watched tool that ran during this session has exited. Asks instead of turning off.
+            presentExitPromptIfAllowed()
         }
     }
 
-    /// Enabling keeps the administrator fallback when the passwordless rule is
-    /// absent. It runs at most once per trigger run, so a cancel is not asked again.
+    /// Automatic turn-on never prompts (`allowPrompt: false`). Without the passwordless
+    /// rule it reports the failure instead. It runs at most once per trigger run, so a
+    /// failure is not retried within the same run.
     private func beginAutoEnable(matches: [String]) {
         let reading = controller.reading
         if let blocker = AutoTriggerPolicy.enableBlocker(thermal: reading.thermal,
@@ -434,7 +590,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                     self.notifyEvent(L("auto.on"), body: L("auto.on.body", matches.joined(separator: ", ")))
                     self.sampleNow()
                 case .cancelled:
-                    self.deliverWarning(L("auto.cancelled"), showDialog: false)
+                    // Not reachable with allowPrompt false; reported like any other failure.
+                    self.deliverWarning(L("error.cancelled"), showDialog: false)
                 case .failed(let message):
                     self.deliverWarning(message, showDialog: false)
                 }
@@ -443,24 +600,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Automatic turn-off never prompts (`allowPrompt: false`), like the safety
-    /// cutoffs; without the passwordless rule the failure is reported instead.
-    private func beginAutoDisable(graceSeconds: Int) {
+    /// Prompt B: a watched tool that ran during this session has exited. It is asked only
+    /// when the setting is on, the passwordless rule can turn sleep off without a password,
+    /// and HeatGuard holds the session. One window at a time: if another question is
+    /// already on screen, this one is dropped (the next watched-tool run can ask again).
+    private func presentExitPromptIfAllowed() {
+        guard activePrompt == nil,
+              AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: Settings.current.autoTriggerTurnOff,
+                                                  ruleState: ruleStatus ?? .none,
+                                                  ownsSession: controller.ownsSleepDisabled) else { return }
+        notifyEvent(L("prompt.exit.title"), body: L("notice.aiExited.body"))
+        let prompt = SessionPromptWindow(kind: .aiExited) { [weak self] result in
+            DispatchQueue.main.async { self?.handlePromptResult(result, fromTimer: false) }
+        }
+        activePrompt = prompt
+        prompt.show()
+    }
+
+    /// Prompt A: the auto-off timer ran out. Sleep stays on while the question is open.
+    /// This question has priority: an exit question (Prompt B) on screen is closed without
+    /// an answer, and a timer question already on screen is not repeated.
+    private func presentTimerPrompt() {
+        if let current = activePrompt {
+            guard !current.isTimerExpired else { return }
+            current.close()
+            activePrompt = nil
+        }
         guard controller.ownsSleepDisabled else { return }
-        controller.disableSleep(manual: false, reason: "stop.autoTrigger") { [weak self] result in
+        notifyEvent(L("notice.timerExpired.title"), body: L("notice.timerExpired.body"))
+        let names = lastTriggerMatches.isEmpty ? nil : lastTriggerMatches.joined(separator: ", ")
+        let prompt = SessionPromptWindow(kind: .timerExpired(aiNames: names)) { [weak self] result in
+            DispatchQueue.main.async { self?.handlePromptResult(result, fromTimer: true) }
+        }
+        activePrompt = prompt
+        prompt.show()
+    }
+
+    /// `fromTimer` tells Prompt A (timer) from Prompt B (AI exited). Prompt B has no extend choice.
+    /// Unanswered, closed, or timed-out prompts turn sleep prevention off; only the password-free
+    /// automatic path runs for them.
+    private func handlePromptResult(_ result: SessionPromptWindow.Result, fromTimer: Bool) {
+        activePrompt = nil
+        switch result {
+        case .extend(let minutes):
+            if !controller.extendAutoOff(minutes: minutes) {
+                deliverWarning(controller.lastWarning ?? L("error.timerSave", ""), showDialog: true)
+            }
+            warnedAutoOffSoon = false
+            updateStatusItem()
+        case .suspendTimer:
+            controller.suspendAutoOff()
+            deliverNotice(L("prompt.suspended.notice"), body: L("prompt.suspended.body"))
+            warnedAutoOffSoon = false
+            updateStatusItem()
+        case .stopNow:
+            // The user picked this, so it may ask for the password like any manual change.
+            stopFromPrompt(manual: true,
+                           reason: fromTimer ? "stop.manual" : "stop.autoTrigger",
+                           notice: (L("notice.disabled"), ""))
+        case .keep:
+            break
+        case .dismissed:
+            if fromTimer {
+                turnOffAfterTimer()
+            } else {
+                stopFromPrompt(manual: false, reason: "stop.autoTrigger",
+                               notice: (L("auto.off"), L("auto.off.body")))
+            }
+        }
+        refreshMenu()
+    }
+
+    private func turnOffAfterTimer() {
+        stopFromPrompt(manual: false, reason: CutoffReason.timer.stopKey,
+                       notice: (L("notice.autoOff"), CutoffReason.timer.localizedDescription))
+    }
+
+    /// Turns sleep prevention off on behalf of a prompt. An unanswered prompt is automatic
+    /// (`manual: false`) and never asks for a password; a failure keeps the restore prompt.
+    private func stopFromPrompt(manual: Bool, reason: String, notice: (title: String, body: String)) {
+        guard controller.ownsSleepDisabled else { return }
+        controller.disableSleep(manual: manual, reason: reason) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
                 case .succeeded:
-                    let minutes = max(1, graceSeconds / 60)
-                    self.notifyEvent(L("auto.off"), body: L("auto.off.body", String(minutes)))
+                    if manual {
+                        self.deliverNotice(notice.title, body: notice.body)
+                    } else {
+                        self.notifyEvent(notice.title, body: notice.body)
+                    }
                     self.sampleNow()
                 case .cancelled:
-                    self.deliverWarning(L("error.cancelled"), showDialog: false)
+                    if manual {
+                        self.showAlert(L("error.cancelled"), style: .informational)
+                    } else {
+                        self.deliverWarning(L("error.cancelled"), showDialog: false)
+                    }
                 case .failed(let message):
-                    if message != self.lastPresentedWarning {
-                        self.lastPresentedWarning = message
-                        self.deliverWarning(message, showDialog: false)
+                    if manual {
+                        self.deliverWarning(message, showDialog: true)
+                    } else {
+                        self.presentRestoreNeededIfNew()
                     }
                 }
                 self.refreshMenu()
@@ -473,6 +714,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func notifyEvent(_ title: String, body: String) {
         guard Settings.current.notificationsEnabled else { return }
         deliverNotice(title, body: body)
+    }
+
+    /// One notice when the auto-off timer has 5 minutes left. Re-arms once the
+    /// timer is extended or sleep is no longer held by HeatGuard.
+    private func warnIfAutoOffSoon() {
+        guard let remaining = controller.autoOffRemainingSeconds(), remaining > 0 else {
+            warnedAutoOffSoon = false
+            return
+        }
+        if remaining <= 300 {
+            if !warnedAutoOffSoon {
+                warnedAutoOffSoon = true
+                notifyEvent(L("notice.autoOffSoon.title"), body: L("notice.autoOffSoon.body"))
+            }
+        } else {
+            warnedAutoOffSoon = false
+        }
+    }
+
+    @objc private func extendAutoOffNow() {
+        if !controller.extendAutoOff(minutes: 60) {
+            deliverWarning(controller.lastWarning ?? L("error.timerSave", ""), showDialog: true)
+        }
+        // Remaining time now exceeds 5 minutes, so the warning re-arms right away.
+        warnIfAutoOffSoon()
+        updateStatusItem()
     }
 
     private func restartTimerOrWarn() {
@@ -512,6 +779,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
+    /// Sleep and wake both clear the cutoff counters, so readings from before sleep
+    /// cannot trigger a cutoff right after wake. Wake then takes a fresh sample.
+    private func installSleepWakeObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepWakeObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            self?.resetSafetyAfterSleepCycle(takeSample: false)
+        })
+        sleepWakeObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            self?.resetSafetyAfterSleepCycle(takeSample: true)
+        })
+    }
+
+    private func resetSafetyAfterSleepCycle(takeSample: Bool) {
+        controller.resetAfterSleep()
+        // Any sample in flight predates the sleep; drop it so the fresh one is not blocked.
+        sampleGate.abandon()
+        if takeSample { sampleNow() }
+    }
+
     private func installTerminationSignalHandlers() {
         for number in [SIGINT, SIGTERM, SIGHUP] {
             signal(number, SIG_IGN)
@@ -522,11 +810,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
+    /// Runs while the system or the user is terminating us, so it never prompts and never
+    /// shows a modal dialog. A failed restore keeps the ownership record, and the next
+    /// launch finds it as a stale marker and asks there.
     private func restoreAfterSignal() {
-        controller.restoreIfOwned(for: .signal, allowPrompt: true) { [weak self] result in
+        controller.restoreIfOwned(for: .signal, allowPrompt: false) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.reportRestore(result, showDialog: true)
+                self.reportRestore(result, showDialog: false)
                 self.terminationApproved = true
                 NSApp.terminate(nil)
             }
@@ -539,8 +830,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.controller.restoreIfOwned(for: .logoutOrShutdown, allowPrompt: true) { [weak self] result in
-                DispatchQueue.main.async { self?.reportRestore(result, showDialog: true) }
+            // Logout and shutdown must not wait on a password dialog: no prompt, no modal alert.
+            self?.systemTerminationNoticed = true
+            self?.controller.restoreIfOwned(for: .logoutOrShutdown, allowPrompt: false) { [weak self] result in
+                DispatchQueue.main.async { self?.reportRestore(result, showDialog: false) }
             }
         }
     }
@@ -561,10 +854,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func installNotificationDelegateIfNeeded() {
         guard !notificationDelegateInstalled else { return }
         notificationDelegateInstalled = true
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let restore = UNNotificationAction(identifier: Self.restoreActionID,
+                                           title: L("notice.restoreNow.action"), options: [])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.restoreCategory, actions: [restore],
+                                   intentIdentifiers: [], options: [])
+        ])
     }
 
-    private func deliverNotice(_ title: String, body: String) {
+    static let restoreCategory = "heatguard.restoreNeeded"
+    static let restoreActionID = "heatguard.restoreNow"
+    static let openURLKey = "openURL"
+
+    private func deliverNotice(_ title: String, body: String, category: String? = nil, openURL: URL? = nil) {
         installNotificationDelegateIfNeeded()
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
@@ -573,6 +877,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 content.title = title
                 content.body = body
                 content.sound = .default
+                if let category { content.categoryIdentifier = category }
+                if let openURL { content.userInfo = [Self.openURLKey: openURL.absoluteString] }
                 let request = UNNotificationRequest(identifier: UUID().uuidString,
                                                     content: content,
                                                     trigger: nil)
@@ -597,6 +903,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let content = response.notification.request.content
+        switch response.actionIdentifier {
+        case Self.restoreActionID:
+            DispatchQueue.main.async { self.restoreSleepNow() }
+        case UNNotificationDefaultActionIdentifier:
+            if let text = content.userInfo[Self.openURLKey] as? String, let url = URL(string: text) {
+                NSWorkspace.shared.open(url)
+            }
+        default:
+            break
+        }
+        completionHandler()
     }
 
     private func deliverWarning(_ message: String, showDialog: Bool) {
@@ -625,8 +948,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let drops = CapybaraModel.sweatDrops(temperatureC: state.temperatureC,
                                              yellow: settings.yellowTemperature,
                                              red: settings.redTemperature)
-        applyCapybara(sleeping: !state.reading.sleepDisabled, sweatDrops: drops,
-                      interval: CapybaraModel.frameInterval(sleepDisabled: state.reading.sleepDisabled,
+        applyCapybara(sleeping: !state.sleepPrevented, sweatDrops: drops,
+                      interval: CapybaraModel.frameInterval(sleepDisabled: state.sleepPrevented,
                                                             cpuBusy: state.cpuBusy))
         if let button = statusItem?.button {
             button.title = appearance.badge
@@ -687,7 +1010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                              red: settings.redTemperature)
         let frame = capybaraInterval == nil ? 0 : capybaraFrame
         capybaraWidget?.update(CapybaraIcon.image(frame: frame, sweatDrops: drops,
-                                                  sleeping: !state.reading.sleepDisabled,
+                                                  sleeping: !state.sleepPrevented,
                                                   style: .desktop, phase: flourishPhase,
                                                   cpuBusy: state.cpuBusy ?? 0, clock: clockSeconds))
     }
@@ -737,7 +1060,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let drops = CapybaraModel.sweatDrops(temperatureC: state.temperatureC,
                                              yellow: Settings.current.yellowTemperature,
                                              red: Settings.current.redTemperature)
-        applyCapybara(sleeping: !state.reading.sleepDisabled, sweatDrops: drops, interval: interval)
+        applyCapybara(sleeping: !state.sleepPrevented, sweatDrops: drops, interval: interval)
     }
 
     private func refreshMenu() {
@@ -748,11 +1071,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func rebuildMenu() {
         guard statusItem != nil else { return }
         let state = controller.status()
-        let owned = controller.ownsSleepDisabled
 
         var items: [NSMenuItem] = []
-        items.append(disabledItem(statusTitle(state: state, owned: owned)))
-        if state.reading.sleepDisabled {
+        items.append(disabledItem(statusTitle(state: state)))
+        if state.sleepPrevented {
             items.append(.separator())
             items.append(disabledItem(state.cpuBusy.map { L("menu.monitor.cpu", String(Int($0.rounded()))) }
                                       ?? L("menu.monitor.cpu", "—")))
@@ -770,11 +1092,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 powerText = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerUnknown")
             }
             items.append(disabledItem(powerText))
-            if let seconds = controller.autoOffRemainingSeconds() {
-                items.append(disabledItem(L("menu.autoTimer.remaining", remainingText(seconds))))
-            } else if !owned {
-                items.append(disabledItem(L("menu.autoTimer.otherOwner")))
-            }
         }
 
         if let warning = state.warning {
@@ -787,10 +1104,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             items.append(disabledItem(line))
         }
         items.append(.separator())
-        let toggle = NSMenuItem(title: L(state.reading.sleepDisabled ? "menu.toggle.disable" : "menu.toggle.enable"),
+        let toggle = NSMenuItem(title: L(state.sleepPrevented ? "menu.toggle.disable" : "menu.toggle.enable"),
                                 action: #selector(toggleSleep), keyEquivalent: "t")
         toggle.target = self
         items.append(toggle)
+        if state.sleepPrevented, controller.autoOffRemainingSeconds() != nil {
+            let extend = NSMenuItem(title: L("menu.extendOneHour"), action: #selector(extendAutoOffNow), keyEquivalent: "")
+            extend.target = self
+            items.append(extend)
+        }
+        if state.pendingAutoOff {
+            let restore = NSMenuItem(title: L("menu.restoreNow"), action: #selector(restoreSleepNow), keyEquivalent: "")
+            restore.target = self
+            items.append(restore)
+        }
 
 
         let displayItem = NSMenuItem(title: L("capybara.display"), action: nil, keyEquivalent: "")
@@ -824,9 +1151,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             item.toolTip = local.absoluteString
             items.append(item)
         }
+        let charity = NSMenuItem(title: L("menu.charity"), action: #selector(openCharity), keyEquivalent: "")
+        charity.target = self
+        charity.toolTip = CharityLink.url.absoluteString
+        items.append(charity)
         items.append(.separator())
-        let quit = NSMenuItem(title: L("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quit.target = NSApp
+        let quit = NSMenuItem(title: L("menu.quit"), action: #selector(quitFromMenu), keyEquivalent: "q")
+        quit.target = self
         items.append(quit)
 
         applyMenuItems(items)
@@ -866,10 +1197,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                              submenuItemCount: item.submenu?.items.count)
     }
 
-    private func statusTitle(state: PowerStatus, owned: Bool) -> String {
+    /// One line for every sleep-prevention state. The timer wins over AI auto-off when both
+    /// are on. AI auto-off counts only with the complete passwordless rule, as it does at runtime.
+    private func statusTitle(state: PowerStatus) -> String {
         guard state.available else { return L("menu.status.unavailable") }
         if !state.reading.sleepDisabled { return L("menu.status.disabled") }
-        return owned ? L("menu.status.enabledOwned") : L("menu.status.enabled")
+        if let seconds = controller.autoOffRemainingSeconds() {
+            return L("menu.status.activeTimer", remainingText(seconds))
+        }
+        if Settings.current.autoTriggerTurnOff && controller.automationAllowed {
+            let names = lastTriggerMatches.isEmpty ? L("menu.status.aiGeneric") : lastTriggerMatches.joined(separator: ", ")
+            return L("menu.status.activeAI", names)
+        }
+        return L("menu.status.active")
     }
 
     private func disabledItem(_ title: String) -> NSMenuItem {
@@ -878,13 +1218,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return item
     }
 
+    /// "1h 30m" in English, with the matching unit words in zh, ja and ko.
     private func remainingText(_ seconds: Int) -> String {
         let hours = seconds / 3600
         let minutes = (seconds % 3600) / 60
-        if AppLanguage.traditionalChinese {
-            return hours > 0 ? "\(hours) 小時 \(minutes) 分" : "\(minutes) 分"
+        switch LocalizationTable.currentLanguageName {
+        case "zh-Hant": return hours > 0 ? "\(hours) 小時 \(minutes) 分" : "\(minutes) 分"
+        case "ja": return hours > 0 ? "\(hours)時間\(minutes)分" : "\(minutes)分"
+        case "ko": return hours > 0 ? "\(hours)시간 \(minutes)분" : "\(minutes)분"
+        default: return hours > 0 ? "\(hours)h \(minutes)m" : "\(minutes)m"
         }
-        return hours > 0 ? "\(hours)h \(minutes)m" : "\(minutes)m"
     }
 
     private func handleHover(source: HoverSource, hovering: Bool) {
@@ -915,9 +1258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func makeHoverInfo() -> CapybaraHoverCard.Info {
         let state = controller.status()
-        let owned = controller.ownsSleepDisabled
-        let zh = AppLanguage.traditionalChinese
-        let active = state.reading.sleepDisabled
+        let active = state.sleepPrevented
 
         let color: NSColor
         if !state.available {
@@ -936,25 +1277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let temp = state.temperatureC {
             tempText = String(format: "%.1f°C · %@", temp, state.reading.thermal.title)
         } else {
-            tempText = zh ? "無法讀取" : "Unavailable"
+            tempText = L("hover.unavailable")
         }
 
         let cpuText = state.cpuBusy.map { "\(Int($0.rounded()))%" } ?? "—"
 
         let usageText: String
         if !active {
-            usageText = zh ? "休眠中" : "Sleeping"
+            usageText = L("hover.sleeping")
         } else if let elapsed = controller.activeDurationSeconds() {
-            let elapsedStr = durationText(elapsed)
-            if let remaining = controller.autoOffRemainingSeconds() {
-                usageText = zh
-                    ? "\(elapsedStr)（剩 \(remainingText(remaining))）"
-                    : "\(elapsedStr) (\(remainingText(remaining)) left)"
-            } else {
-                usageText = elapsedStr
-            }
+            usageText = durationText(elapsed)
         } else {
-            usageText = zh ? "外部開啟" : "External"
+            usageText = L("hover.external")
         }
 
         let powerText: String
@@ -965,13 +1299,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             powerText = L(state.reading.onAC ? "menu.monitor.powerAC" : "menu.monitor.powerUnknown")
         }
 
-        let rows: [(label: String, value: String)] = [
-            (zh ? "CPU 溫度" : "CPU Temp", tempText),
-            (zh ? "CPU 使用率" : "CPU Load", cpuText),
-            (zh ? "使用時間" : "Active Time", usageText),
-            (zh ? "電源狀態" : "Power", powerText),
+        var rows: [(label: String, value: String)] = [
+            (L("hover.cpuTemp"), tempText),
+            (L("hover.cpuLoad"), cpuText),
+            (L("hover.activeTime"), usageText),
         ]
-        return CapybaraHoverCard.Info(title: statusTitle(state: state, owned: owned),
+        // The countdown to automatic turn-off, only while sleep prevention is on and the timer runs.
+        if active, let remaining = controller.autoOffRemainingSeconds() {
+            rows.append((L("hover.autoOff"), L("hover.remaining", remainingText(remaining))))
+        }
+        rows.append((L("hover.power"), powerText))
+        return CapybaraHoverCard.Info(title: statusTitle(state: state),
                                       statusColor: color,
                                       rows: rows)
     }
@@ -980,13 +1318,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let hours = seconds / 3600
         let minutes = (seconds % 3600) / 60
         let secs = seconds % 60
-        if AppLanguage.traditionalChinese {
+        switch LocalizationTable.currentLanguageName {
+        case "zh-Hant":
             if hours > 0 { return "\(hours) 小時 \(minutes) 分" }
             if minutes > 0 { return "\(minutes) 分 \(secs) 秒" }
             return "\(secs) 秒"
+        case "ja":
+            if hours > 0 { return "\(hours)時間\(minutes)分" }
+            if minutes > 0 { return "\(minutes)分\(secs)秒" }
+            return "\(secs)秒"
+        case "ko":
+            if hours > 0 { return "\(hours)시간 \(minutes)분" }
+            if minutes > 0 { return "\(minutes)분 \(secs)초" }
+            return "\(secs)초"
+        default:
+            if hours > 0 { return "\(hours)h \(minutes)m" }
+            if minutes > 0 { return "\(minutes)m \(secs)s" }
+            return "\(secs)s"
         }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        if minutes > 0 { return "\(minutes)m \(secs)s" }
-        return "\(secs)s"
     }
 }

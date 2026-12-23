@@ -26,6 +26,10 @@ public struct PowerStatus: Equatable {
     public let cpuBusy: Double?
     public let temperatureC: Double?
 
+    /// True only when the latest power read succeeded and reports sleep prevention on.
+    /// `reading` keeps the last value for diagnostics, so UI must use this instead.
+    public var sleepPrevented: Bool { available && reading.sleepDisabled }
+
     public init(sleepDisabled: Bool,
                 ownsSleepDisabled: Bool,
                 available: Bool,
@@ -56,6 +60,8 @@ public final class PowerController {
     private let temperatureSampler: TemperatureSampling
     private let lock = NSLock()
     private let displayAwake = DisplayAwake()
+    /// Source of "now" for the auto-off timer and safety checks. Tests inject a fake clock.
+    private let clock: () -> Date
 
     private var backingReading = PowerReading()
     private var available = false
@@ -67,6 +73,15 @@ public final class PowerController {
     private var lastCPUBusy: Double?
     private var lastTemperatureC: Double?
     private var enabledAt: Date?
+    /// Set when the user turns the auto-off timer off for this session only. Cleared with the session.
+    private var timerSuspended = false
+    /// Set by the app from the passwordless rule. The auto-off timer runs only while this
+    /// is true, so an incomplete or unknown rule starts no countdown and asks no timer
+    /// question. Safety cutoffs do not depend on it.
+    private var timerRuleAllowed = false
+    /// Called on the sampling path when the timer runs out. The app asks the user
+    /// whether to extend; the timer itself does not turn sleep off.
+    public var onTimerExpired: (() -> Void)?
     /// Bumped whenever HeatGuard itself completes a change. A power-state read
     /// that was already in flight when that happened carries a stale
     /// `SleepDisabled`, and applying it made a just-enabled session show the
@@ -74,15 +89,20 @@ public final class PowerController {
     private var transitionID = 0
     /// The `SleepDisabled` value HeatGuard last confirmed through its own change.
     private var confirmedSleepDisabled: Bool?
+    /// Bumped by `resetAfterSleep`. A sample started under an older epoch was taken
+    /// before sleep and must not feed the cutoff counters.
+    private var sampleEpoch = 0
 
     public init(backend: PowerBackend,
                 store: OwnershipStore = OwnershipStore(),
                 cpuSampler: CPUSampling? = nil,
-                temperatureSampler: @escaping TemperatureSampling = MacmonTemperature.sample(completion:)) {
+                temperatureSampler: @escaping TemperatureSampling = MacmonTemperature.sample(completion:),
+                clock: @escaping () -> Date = { Date() }) {
         self.backend = backend
         self.store = store
         self.cpuSampler = cpuSampler ?? HostCPUSampler()
         self.temperatureSampler = temperatureSampler
+        self.clock = clock
     }
 
     // MARK: - State
@@ -106,6 +126,20 @@ public final class PowerController {
         let value = owned
         lock.unlock()
         return value
+    }
+
+    /// Whether the auto-off timer may run. The app sets this from the complete passwordless rule.
+    public var automationAllowed: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return timerRuleAllowed
+        }
+        set {
+            lock.lock()
+            timerRuleAllowed = newValue
+            lock.unlock()
+        }
     }
 
     public var hasPendingAutoOff: Bool {
@@ -181,7 +215,10 @@ public final class PowerController {
             if let marker {
                 if self.store.isCurrentProcess(marker) {
                     if reading.sleepDisabled {
-                        self.markOwned(true, enabledAt: marker.enabledAt)
+                        // The auto-off timer is a countdown, so an adopted session starts it again from now.
+                        let adopted = self.store.currentRecord(enabledAt: self.clock())
+                        try? self.store.save(adopted)
+                        self.markOwned(true, enabledAt: adopted.enabledAt)
                         completion(.currentlyOwned)
                     } else {
                         self.clearCurrentOwnershipMarker()
@@ -232,6 +269,7 @@ public final class PowerController {
     lock.lock()
     owned = value
     self.enabledAt = value ? enabledAt : nil
+    timerSuspended = false
     if value {
         level = .normal
     }
@@ -252,6 +290,18 @@ public final class PowerController {
         let value = transitionID
         lock.unlock()
         return value
+    }
+
+    /// Clears the cutoff counters and CPU baseline after the Mac sleeps or wakes.
+    /// Pre-sleep samples cannot then count toward an immediate cutoff, and a sample
+    /// still in flight from before is ignored when it lands. The caller should take
+    /// a fresh sample afterwards.
+    public func resetAfterSleep() {
+        lock.lock()
+        counters.reset()
+        sampleEpoch += 1
+        lock.unlock()
+        cpuSampler.reset()
     }
 
     /// Drops the `SleepDisabled` value of a read that was already in flight when
@@ -392,6 +442,7 @@ public final class PowerController {
                                                 thermal: self.reading.thermal))
                 self.markOwned(true, enabledAt: record.enabledAt)
                 self.setWarning(nil)
+                self.verifySleepState(expected: true)
                 self.resetCounters()
                 self.setAlertLevel(.normal)
                 self.cpuSampler.reset()
@@ -455,6 +506,7 @@ public final class PowerController {
                 self.lock.unlock()
                 self.cpuSampler.reset()
                 self.setWarning(nil)
+                self.verifySleepState(expected: false)
             case .cancelled, .failed(_):
                 // Keep the ownership marker so a later quit/sample retries.
                 if self.ownsSleepDisabled && !manual {
@@ -466,6 +518,18 @@ public final class PowerController {
                 }
             }
             completion(result)
+        }
+    }
+
+    /// Reads `pmset` back after a successful change. A mismatch means the change did
+    /// not stick, so show a red warning instead of a silently wrong state.
+    private func verifySleepState(expected: Bool) {
+        backend.readPowerState { [weak self] reading in
+            guard let self, let reading, reading.sleepDisabled != expected else { return }
+            self.setWarning(L("warning.verifyMismatch"))
+            self.lock.lock()
+            self.level = .red
+            self.lock.unlock()
         }
     }
 
@@ -531,7 +595,7 @@ public final class PowerController {
         } else {
             detail = L("error.cancelled")
         }
-        return L("warning.autoOffFailed") + "：" + detail + " " + L("warning.autoOffFailed.retrying")
+        return L("warning.autoOffFailed") + "：" + detail + " " + L("warning.restoreNeeded")
     }
 
     private func hasCurrentOwnershipMarker() -> Bool {
@@ -554,6 +618,9 @@ public final class PowerController {
 
     public func sampleNow(completion: ((CutoffDecision?) -> Void)? = nil) {
         let startID = sampleStartID()
+        lock.lock()
+        let epoch = sampleEpoch
+        lock.unlock()
         backend.readPowerState { [weak self] reading in
             guard let self else {
                 completion?(nil)
@@ -602,6 +669,7 @@ public final class PowerController {
                                   owned: owned,
                                   cpuBusy: cpuBusy,
                                   temperatureC: temperature,
+                                  epoch: epoch,
                                   completion: completion)
             }
         }
@@ -611,10 +679,22 @@ public final class PowerController {
                               owned: Bool,
                               cpuBusy: Double?,
                               temperatureC: Double?,
+                              epoch: Int,
                               completion: ((CutoffDecision?) -> Void)?) {
         lock.lock()
-        let shouldRetry = pendingAutoOff && owned
-        let enabledAt = self.enabledAt
+        let predatesSleep = epoch != sampleEpoch
+        lock.unlock()
+        if predatesSleep {
+            // Taken before a sleep/wake reset: drop it rather than count it.
+            completion?(CutoffDecision(alertLevel: .normal))
+            return
+        }
+
+        lock.lock()
+        // After one failed automatic turn-off, no further automatic attempts: each
+        // would fail the same way without a password. The user restores sleep from the menu.
+        let autoOffFailed = pendingAutoOff && owned
+        let enabledAt = (timerSuspended || !timerRuleAllowed) ? nil : self.enabledAt
         let settings = Settings.current
         lock.unlock()
 
@@ -623,19 +703,12 @@ public final class PowerController {
         lastTemperatureC = temperatureC
         lock.unlock()
 
-        if shouldRetry {
-            disableSleep(manual: false, reason: "stop.retry") { _ in
-                completion?(CutoffDecision(alertLevel: .red))
-            }
-            return
-        }
-
         let input = CutoffInput(cpuBusy: cpuBusy,
                                  temperatureC: temperatureC,
                                  thermal: reading.thermal,
                                  batteryPercent: reading.batteryPercent,
                                  onAC: reading.onAC,
-                                 now: Date(),
+                                 now: clock(),
                                  enabledAt: owned ? enabledAt : nil)
         lock.lock()
         var counters = self.counters
@@ -644,7 +717,16 @@ public final class PowerController {
         self.level = decision.alertLevel
         lock.unlock()
 
-        if owned, decision.shouldAutoOff {
+        if owned, decision.reason == .timer {
+            // Time is up: ask instead of turning off. The app decides, and a
+            // timeout there is what turns sleep back on. Once an automatic turn-off
+            // has failed, the question is not asked again on every sample; the
+            // warning and the menu's restore item remain.
+            if !autoOffFailed {
+                onTimerExpired?()
+            }
+            completion?(decision)
+        } else if owned, decision.shouldAutoOff, !autoOffFailed {
             disableSleep(manual: false, reason: decision.reason?.stopKey ?? "stop.other") { _ in
                 completion?(decision)
             }
@@ -653,13 +735,48 @@ public final class PowerController {
         }
     }
 
-    public func autoOffRemainingSeconds(now: Date = Date()) -> Int? {
+    /// Turns the auto-off timer off for the current session only. Sleep stays on
+    /// until the user turns it off; Settings are not changed.
+    public func suspendAutoOff() {
+        lock.lock()
+        timerSuspended = true
+        lock.unlock()
+        clearWarning()
+    }
+
+    public func autoOffRemainingSeconds(now: Date? = nil) -> Int? {
         lock.lock()
         let owned = owned
-        let enabledAt = self.enabledAt
+        let enabledAt = (timerSuspended || !timerRuleAllowed) ? nil : self.enabledAt
         lock.unlock()
         guard owned, let enabledAt else { return nil }
-        return SafetyPolicy.remainingSeconds(now: now, enabledAt: enabledAt, settings: Settings.current)
+        return SafetyPolicy.remainingSeconds(now: now ?? clock(), enabledAt: enabledAt, settings: Settings.current)
+    }
+
+    /// Postpones the auto-off deadline by `minutes`. Remaining time is
+    /// `autoOff - (now - enabledAt)`, so moving `enabledAt` forward adds exactly
+    /// that many minutes to what is left. Saved in the ownership record, so it
+    /// survives a relaunch. Elapsed time (`activeDurationSeconds`) is measured
+    /// from the shifted start and therefore excludes the extension.
+    @discardableResult
+    public func extendAutoOff(minutes: Int) -> Bool {
+        lock.lock()
+        let owned = owned
+        let start = enabledAt
+        lock.unlock()
+        guard owned, let start, minutes > 0 else { return false }
+        let shifted = start.addingTimeInterval(Double(minutes * 60))
+        do {
+            try store.save(store.currentRecord(enabledAt: shifted))
+        } catch {
+            setWarning(L("error.timerSave", error.localizedDescription))
+            return false
+        }
+        lock.lock()
+        enabledAt = shifted
+        lock.unlock()
+        clearWarning()
+        return true
     }
 
     public func activeDurationSeconds(now: Date = Date()) -> Int? {

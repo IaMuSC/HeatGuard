@@ -25,72 +25,23 @@ public enum ProcessRunner {
         FileHandle.standardError.write(line)
     }
 
+    /// The result is delivered exactly once. On timeout the child is terminated and
+    /// the caller is answered at once, without waiting for the pipes to close: a
+    /// grandchild that inherited them (and keeps running) cannot hold up the reply.
     public static func run(_ path: String,
                            _ arguments: [String],
                            timeout: TimeInterval = 5,
                            completion: @escaping (ProcessResult?) -> Void) {
         let started = Date()
         trace("start \(path) \(arguments.joined(separator: " "))")
-        DispatchQueue.global(qos: .utility).async {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
-
-            let group = DispatchGroup()
-            let lock = NSLock()
-            var output = Data()
-            var errors = Data()
-
-            group.enter()
-            process.terminationHandler = { _ in group.leave() }
-
-            do {
-                try process.run()
-            } catch {
-                group.leave()
-                completion(nil)
-                return
+        let call = CapturedCall(path: path, arguments: arguments, timeout: timeout) { result in
+            if let result {
+                trace(String(format: "end %@ status=%d %.3fs", path, result.status,
+                             Date().timeIntervalSince(started)))
             }
-
-            group.enter()
-            DispatchQueue.global(qos: .utility).async {
-                let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                lock.lock()
-                output = data
-                lock.unlock()
-                group.leave()
-            }
-            group.enter()
-            DispatchQueue.global(qos: .utility).async {
-                let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                lock.lock()
-                errors = data
-                lock.unlock()
-                group.leave()
-            }
-
-            if group.wait(timeout: .now() + timeout) == .timedOut {
-                process.terminate()
-                _ = group.wait(timeout: .now() + 1.5)
-                completion(nil)
-                return
-            }
-
-            lock.lock()
-            let stdout = String(decoding: output, as: UTF8.self)
-            let stderr = String(decoding: errors, as: UTF8.self)
-            lock.unlock()
-            trace(String(format: "end %@ status=%d %.3fs", path, process.terminationStatus,
-                         Date().timeIntervalSince(started)))
-            completion(ProcessResult(status: process.terminationStatus,
-                                     stdout: stdout,
-                                     stderr: stderr))
+            completion(result)
         }
+        call.start()
     }
 
     /// Runs a helper that streams JSON lines forever, such as `macmon pipe`.
@@ -108,6 +59,110 @@ public enum ProcessRunner {
         let session = FirstLineSession(timeout: timeout, completion: completion)
         trace("start \(path) \(arguments.joined(separator: " "))")
         session.start(path, arguments)
+    }
+}
+
+/// Owns one finite child whose output is collected with readability handlers
+/// instead of blocking reader threads. All state changes run on a private queue;
+/// the reply is sent once, either when the child has exited and both pipes reached
+/// EOF, or when the timeout fires, whichever comes first.
+private final class CapturedCall {
+    private let queue = DispatchQueue(label: "com.heatguard.captured-call")
+    private let path: String
+    private let arguments: [String]
+    private let timeout: TimeInterval
+    private let completion: (ProcessResult?) -> Void
+    private let outputPipe = Pipe()
+    private let errorPipe = Pipe()
+    private var process: Process?
+    private var output = Data()
+    private var errors = Data()
+    private var outputEOF = false
+    private var errorEOF = false
+    private var exitStatus: Int32?
+    private var finished = false
+
+    init(path: String, arguments: [String], timeout: TimeInterval,
+         completion: @escaping (ProcessResult?) -> Void) {
+        self.path = path
+        self.arguments = arguments
+        self.timeout = timeout
+        self.completion = completion
+    }
+
+    func start() {
+        queue.async { [self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            process.standardOutput = outputPipe
+            process.standardError = errorPipe
+            self.process = process
+
+            outputPipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                self.queue.async { self.receive(data, isError: false) }
+            }
+            errorPipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                self.queue.async { self.receive(data, isError: true) }
+            }
+            process.terminationHandler = { exitedProcess in
+                let status = exitedProcess.terminationStatus
+                self.queue.async { self.exited(status) }
+            }
+
+            queue.asyncAfter(deadline: .now() + timeout) { [self] in
+                guard !finished else { return }
+                process.terminate()
+                finish(nil)
+            }
+
+            do {
+                try process.run()
+            } catch {
+                finish(nil)
+            }
+        }
+    }
+
+    private func receive(_ data: Data, isError: Bool) {
+        guard !finished else { return }
+        if data.isEmpty {
+            if isError { errorEOF = true } else { outputEOF = true }
+        } else if isError {
+            errors.append(data)
+        } else {
+            output.append(data)
+        }
+        completeIfDone()
+    }
+
+    private func exited(_ status: Int32) {
+        guard !finished else { return }
+        exitStatus = status
+        completeIfDone()
+    }
+
+    private func completeIfDone() {
+        guard let status = exitStatus, outputEOF, errorEOF else { return }
+        finish(ProcessResult(status: status,
+                             stdout: String(decoding: output, as: UTF8.self),
+                             stderr: String(decoding: errors, as: UTF8.self)))
+    }
+
+    private func finish(_ result: ProcessResult?) {
+        guard !finished else { return }
+        finished = true
+        outputPipe.fileHandleForReading.readabilityHandler = nil
+        errorPipe.fileHandleForReading.readabilityHandler = nil
+        try? outputPipe.fileHandleForReading.close()
+        try? errorPipe.fileHandleForReading.close()
+        process?.terminationHandler = nil
+        process = nil
+        DispatchQueue.global(qos: .utility).async { [completion] in
+            completion(result)
+        }
     }
 }
 

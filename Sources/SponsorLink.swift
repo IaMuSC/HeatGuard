@@ -8,7 +8,7 @@ import Foundation
 ///
 /// Two destinations are recognised:
 /// - `HGSponsorURLKofi`: Ko-fi (international).
-/// - `HGSponsorURLLocal`: 歐付寶 実況主 page (Taiwan).
+/// - `HGSponsorURLLocal`: 歐付寶 實況主 page (Taiwan).
 ///
 /// The pre-1.1.0 keys `HGSponsorURL` and `HGSponsorAlternateURL` are still read
 /// as fallbacks when the new key is absent from the bundle entirely.
@@ -66,4 +66,11 @@ public enum SponsorLink {
               url.host != nil && !url.host!.isEmpty else { return nil }
         return url
     }
+}
+
+/// 公益捐款 destination: a plain link to 芒草心慈善協會. HeatGuard does not collect
+/// money, process payments or know who donates; the donation happens on that
+/// organization's own site. The URL is fixed in code, not read from Info.plist.
+public enum CharityLink {
+    public static let url = URL(string: "https://www.homelesstaiwan.org/")!
 }
