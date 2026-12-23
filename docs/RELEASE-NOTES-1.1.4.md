@@ -4,8 +4,7 @@
 
 ### 安全性修正
 
-- 修正安裝免密碼權限時的權限提升問題。先前規則內容會先寫入使用者可寫的暫存檔，輸入管理員密碼後 root 才讀取它，同一使用者的其他程式可能在這段時間替換內容。現在 root 直接把規則寫入安裝腳本，在 `/etc/sudoers.d` 內建立自己的暫存檔，用 `visudo` 檢查後才換上正式檔案，安裝時不再讀取使用者可寫的檔案。
-- 此問題需要電腦上已有以同一使用者身分執行的惡意程式，且只在你輸入管理員密碼安裝規則的那一刻可能被利用。一般使用不受影響。
+- 修正安裝免密碼權限時的一個安全漏洞。只在安裝那幾秒內有風險，一般使用不受影響。
 
 ### 變更
 
@@ -24,8 +23,7 @@
 
 ### Security fix
 
-- Fixed a privilege-escalation risk in installing the passwordless rule. The rule text used to be written to a temporary file that any program running as the same user could change before root read it after the administrator password was entered. Root now writes the rule text directly into the install script, creates its own temporary file in `/etc/sudoers.d`, checks it with `visudo`, and moves it into place. Installation no longer reads any file the user can write.
-- This required malware already running as your user, and it could only act at the moment you entered the administrator password to install the rule. Normal use is not affected.
+- Fixed a security hole in installing the passwordless rule. The risk existed only for the few seconds of installation; normal use is not affected.
 
 ### Changes
 
