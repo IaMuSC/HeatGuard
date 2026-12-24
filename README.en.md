@@ -10,7 +10,7 @@ A macOS menu-bar app. When it is on, your Mac keeps working with the lid closed.
 
 - Requires macOS 13 or later (Apple Silicon and Intel).
 - Download from [GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases).
-- The app is not notarized by Apple. First launch: right-click → **Open**. If blocked, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+- The app is not notarized by Apple, so the first launch is blocked. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 ## Use
 

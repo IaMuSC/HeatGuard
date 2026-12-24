@@ -10,7 +10,7 @@ macOS 메뉴 막대 앱입니다. 켜면 덮개를 닫아도 맥이 계속 작�
 
 - macOS 13 이상 (Apple Silicon, Intel).
 - [GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases)에서 내려받습니다.
-- Apple 공증을 받지 않았습니다. 처음에는 마우스 오른쪽 클릭 → "열기". 차단되면 "시스템 설정" → "개인정보 보호 및 보안"에서 "그래도 열기"를 누르세요.
+- Apple 공증을 받지 않아 처음 열 때 차단됩니다. "시스템 설정" → "개인정보 보호 및 보안"에서 "그래도 열기"를 누르세요.
 
 ## 사용
 

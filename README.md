@@ -10,7 +10,7 @@ macOS 選單列 app。開啟後，Mac 合上螢幕仍會繼續工作；過熱、
 
 - 需要 macOS 13 以上（Apple Silicon 與 Intel）。
 - 從 [GitHub Releases](https://github.com/IaMuSC/HeatGuard/releases) 下載。
-- app 未經 Apple 公證。第一次開啟：按右鍵 →「打開」；若被擋，到「系統設定」→「隱私權與安全性」按「仍要打開」。
+- app 未經 Apple 公證。第一次開啟會被擋下：到「系統設定」→「隱私權與安全性」按「仍要打開」。
 
 ## 使用
 
