@@ -5,24 +5,22 @@ import Cocoa
 ///   so nothing is polled for them.
 /// - CLI tools: one `ps -axo args=` call every 20 seconds, run off the main
 ///   thread by ProcessRunner, with a 5-second timer leeway so the kernel can
-///   coalesce the wakeup. The same call gives the watched tools' CPU use for idle detection.
+///   coalesce the wakeup.
 /// A new tick is skipped while the previous `ps` is still running.
 final class AutoTriggerMonitor {
     static let pollInterval: TimeInterval = 20
 
     /// Called on the main queue every tick with whether any trigger is running
-    /// the display names of the matches, and their CPU use (nil when unknown).
-    private let onTick: (_ active: Bool, _ matches: [String], _ cpuPercent: Double?) -> Void
+    /// and the display names of the matches.
+    private let onTick: (_ active: Bool, _ matches: [String]) -> Void
     private var items: [TriggerItem] = []
     private var guiMatches: [String] = []
-    private var guiPIDs: Set<Int32> = []
     private var timer: DispatchSourceTimer?
     private var observers: [NSObjectProtocol] = []
     private var psInFlight = false
     private var cliMatches: [String] = []
-    private var cpuPercent: Double?
 
-    init(onTick: @escaping (_ active: Bool, _ matches: [String], _ cpuPercent: Double?) -> Void) {
+    init(onTick: @escaping (_ active: Bool, _ matches: [String]) -> Void) {
         self.onTick = onTick
     }
 
@@ -30,7 +28,6 @@ final class AutoTriggerMonitor {
         self.items = items
         refreshGUI()
         cliMatches = []
-        cpuPercent = nil
     }
 
     func start() {
@@ -61,18 +58,15 @@ final class AutoTriggerMonitor {
     private func refreshGUI() {
         let apps = NSWorkspace.shared.runningApplications
         var matched: [String] = []
-        var pids = Set<Int32>()
         for item in items {
             guard case .app(let name) = item else { continue }
-            let hits = apps.filter { app in
+            let hit = apps.contains { app in
                 if app.bundleIdentifier == name { return true }
                 return app.localizedName?.caseInsensitiveCompare(name) == .orderedSame
             }
-            if !hits.isEmpty { matched.append(name) }
-            pids.formUnion(hits.map(\.processIdentifier))
+            if hit { matched.append(name) }
         }
         guiMatches = matched
-        guiPIDs = pids
     }
 
     private func tick() {
@@ -80,21 +74,18 @@ final class AutoTriggerMonitor {
             if case .cli(let name) = item { return name }
             return nil
         })
-        guard !items.isEmpty else {
+        guard !cliNames.isEmpty else {
             report()
             return
         }
         guard !psInFlight else { return }
         psInFlight = true
-        ProcessRunner.run("/bin/ps", ["-axo", "pid=,ppid=,%cpu=,args="], timeout: 5) { [weak self] result in
+        ProcessRunner.run("/bin/ps", ["-axo", "args="], timeout: 5) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.psInFlight = false
                 let output = (result?.status == 0) ? (result?.stdout ?? "") : ""
-                let found = AutoTriggerPolicy.watchedProcesses(psOutput: output, names: cliNames,
-                                                               appPIDs: self.guiPIDs)
-                self.cliMatches = Array(found.matches).sorted()
-                self.cpuPercent = output.isEmpty ? nil : found.cpuPercent
+                self.cliMatches = Array(AutoTriggerPolicy.cliMatches(psArgsOutput: output, names: cliNames)).sorted()
                 self.report()
             }
         }
@@ -102,6 +93,6 @@ final class AutoTriggerMonitor {
 
     private func report() {
         let matches = guiMatches + cliMatches
-        onTick(!matches.isEmpty, matches, cpuPercent)
+        onTick(!matches.isEmpty, matches)
     }
 }

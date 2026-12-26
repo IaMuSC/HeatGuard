@@ -30,7 +30,7 @@ It does not turn itself back on after a cutoff. These checks do not guarantee yo
 
 ## Automatic on and off
 
-In **Settings… → Auto-turn-on**, tick the tools to watch. HeatGuard turns on while they run. When they exit, or the timer ends, it asks for 10 seconds and turns off if you do not answer. With automatic turn-on ticked, it also asks when a tool stays open but idle for 30 minutes. This needs the passwordless rule.
+In **Settings… → Auto-turn-on**, tick the tools to watch. HeatGuard turns on while they run. When they exit, or the timer ends, it asks for 10 seconds and turns off if you do not answer. This needs the passwordless rule.
 
 ## Passwordless rule
 

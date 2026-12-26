@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The idle question only appears when automatic turn-on is ticked.
+- Removed the idle check for watched AI tools; only exit and timer prompts remain.
 
 ## [1.2.0] - 2026-12-26
 

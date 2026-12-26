@@ -86,35 +86,6 @@ public enum AutoTriggerAction: Equatable {
     case disable
 }
 
-/// A watched tool can stay open long after its work is done. This notices a running
-/// tool that has used almost no CPU for a long stretch, so the app can ask about it.
-public struct IdleTracker: Equatable {
-    /// Summed %cpu of the watched processes and their children below this counts as idle.
-    public static let busyCPUPercent = 5.0
-    /// Long on purpose: a tool waiting on a server also uses very little CPU.
-    public static let limit: TimeInterval = 30 * 60
-
-    private var idleSince: Date?
-    private var asked = false
-
-    public init() {}
-
-    /// `watching` means a watched tool is running during a session HeatGuard holds.
-    /// Returns true once per idle stretch; the tool must be busy again before the next one.
-    public mutating func update(watching: Bool, cpuPercent: Double?, now: Date) -> Bool {
-        guard watching, let cpuPercent, cpuPercent < Self.busyCPUPercent else {
-            idleSince = nil
-            asked = false
-            return false
-        }
-        let since = idleSince ?? now
-        idleSince = since
-        guard !asked, now.timeIntervalSince(since) >= Self.limit else { return false }
-        asked = true
-        return true
-    }
-}
-
 public enum AutoTriggerPolicy {
     /// Decides what one poll should do. Enabling needs a rising edge (nothing
     /// running -> something running) so a manual "off" is never overridden while
@@ -193,36 +164,5 @@ public enum AutoTriggerPolicy {
             }
         }
         return found
-    }
-
-    /// Reads `ps -axo pid=,ppid=,%cpu=,args=`. Returns the matched CLI names and the summed
-    /// CPU of the matched tools (plus `appPIDs`) and everything they started.
-    public static func watchedProcesses(psOutput: String, names: Set<String>,
-                                        appPIDs: Set<Int32>) -> (matches: Set<String>, cpuPercent: Double) {
-        var matches = Set<String>()
-        var roots = appPIDs
-        var children: [Int32: [Int32]] = [:]
-        var cpu: [Int32: Double] = [:]
-        for line in psOutput.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-            guard parts.count == 4, let pid = Int32(parts[0]), let parent = Int32(parts[1]),
-                  let percent = Double(parts[2]) else { continue }
-            cpu[pid] = percent
-            children[parent, default: []].append(pid)
-            let hit = cliMatches(psArgsOutput: String(parts[3]), names: names)
-            if !hit.isEmpty {
-                matches.formUnion(hit)
-                roots.insert(pid)
-            }
-        }
-        var seen = Set<Int32>()
-        var queue = Array(roots)
-        var total = 0.0
-        while let pid = queue.popLast() {
-            guard seen.insert(pid).inserted else { continue }
-            total += cpu[pid] ?? 0
-            queue += children[pid] ?? []
-        }
-        return (matches, total)
     }
 }
