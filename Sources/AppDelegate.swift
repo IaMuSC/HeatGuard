@@ -654,7 +654,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let settings = Settings.current
         guard settings.autoTriggerEnabled || settings.autoTriggerTurnOff else { return }
         lastTriggerMatches = matches
-        if idleTracker.update(watching: active && controller.ownsSleepDisabled,
+        // The idle question belongs to the automatic turn-on feature; without it, nothing is tracked.
+        if idleTracker.update(watching: settings.autoTriggerEnabled && active && controller.ownsSleepDisabled,
                               cpuPercent: cpuPercent, now: Date()) {
             presentIdlePromptIfAllowed()
         }

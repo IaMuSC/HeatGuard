@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- The idle question only appears when automatic turn-on is ticked.
+
 ## [1.2.0] - 2026-12-26
 
 - High CPU load no longer turns sleep prevention off when the temperature can be read; temperature and system thermal state decide. On Macs without a temperature reading, CPU load works as before.
