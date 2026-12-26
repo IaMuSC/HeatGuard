@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.0] - 2026-12-26
+
+- High CPU load no longer turns sleep prevention off when the temperature can be read; temperature and system thermal state decide. On Macs without a temperature reading, CPU load works as before.
+- If a watched AI tool stays open but idle for 30 minutes, HeatGuard asks whether to turn off (10 seconds; no answer turns it off).
+
 ## [1.1.4] - 2026-12-24
 
 - Fixed a security hole in installing the passwordless rule. The risk existed only for the few seconds of installation; normal use is not affected.

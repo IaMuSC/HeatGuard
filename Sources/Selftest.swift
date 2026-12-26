@@ -45,6 +45,8 @@ public enum SelfTest {
         testSafetyRulePolicy()
         testUpdateReplacement()
         testSafetyPolicy()
+        testCPULoadNeedsNoTemperature()
+        testIdleDetection()
         testSponsorLinkRules()
         testDisplayAwakeAndLastStop()
         testSanitizedSettingsKeepValidValues()
@@ -561,6 +563,48 @@ public enum SelfTest {
               "install script must validate and only replace a HeatGuard rule")
     }
 
+    private static func testCPULoadNeedsNoTemperature() {
+        var counters = SampleCounters()
+        let settings = AppSettings()
+        for _ in 1...10 {
+            let decision = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 99, temperatureC: 50, thermal: .nominal,
+                                                                    batteryPercent: 100, onAC: true),
+                                                 settings: settings, counters: &counters)
+            check(!decision.shouldAutoOff, "high CPU load with a normal temperature must not cut off")
+        }
+        let oneMissed = SafetyPolicy.evaluate(input: CutoffInput(cpuBusy: 99, temperatureC: nil, thermal: .nominal,
+                                                                 batteryPercent: 100, onAC: true),
+                                              settings: settings, counters: &counters)
+        check(!oneMissed.shouldAutoOff, "one missed temperature reading must not cut off at once")
+    }
+
+    private static func testIdleDetection() {
+        var tracker = IdleTracker()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ minutes: Double, _ cpu: Double?, watching: Bool = true) -> Bool {
+            tracker.update(watching: watching, cpuPercent: cpu, now: start.addingTimeInterval(minutes * 60))
+        }
+        check(!at(0, 0) && !at(29, 1), "idle shorter than the limit must not ask")
+        check(at(30, 1), "a full idle stretch must ask")
+        check(!at(90, 1), "the same idle stretch must ask only once")
+        check(!at(91, 80) && !at(92, 1) && at(122, 1), "busy again, then idle again, asks again")
+        check(!at(123, nil) && !at(160, 1), "an unknown reading restarts the stretch")
+        check(!at(161, 1, watching: false) && !at(200, 1), "nothing watched restarts the stretch")
+
+        let ps = [
+            "  100     1   0.5 /usr/local/bin/claude",
+            "  101   100  40.0 /bin/zsh -c make",
+            "  102   101  50.0 swiftc -O main.swift",
+            "  200     1   2.0 /Applications/Cursor.app/Contents/MacOS/Cursor",
+            "  201   200   1.0 Cursor Helper",
+            "  300     1  90.0 /usr/bin/unrelated",
+        ].joined(separator: "\n")
+        let found = AutoTriggerPolicy.watchedProcesses(psOutput: ps, names: ["claude"], appPIDs: [200])
+        check(found.matches == ["claude"], "the command-line tool must still be matched")
+        check(abs(found.cpuPercent - 93.5) < 0.01,
+              "CPU must include child processes and leave out unrelated ones, got \(found.cpuPercent)")
+    }
+
     private static func testSafetyPolicy() {
         var counters = SampleCounters()
         var settings = AppSettings()
@@ -829,11 +873,11 @@ public enum SelfTest {
             .appendingPathComponent("HeatGuardSelftest-\(UUID().uuidString)")
         let store = OwnershipStore(fileURL: temporaryStoreDirectory.appendingPathComponent("state.json"))
         let backend = FakePowerBackend(reading: PowerReading(sleepDisabled: false))
-        // 100% CPU is above the red threshold, so the consecutive-sample rule triggers a cutoff.
+        // 100% CPU with no temperature reading: the consecutive-sample rule triggers a cutoff.
         let controller = PowerController(backend: backend,
                                          store: store,
                                          cpuSampler: FixedCPUSampler(100),
-                                         temperatureSampler: fixedTemperature(40))
+                                         temperatureSampler: fixedTemperature(nil))
         _ = waitFor { completion in controller.bootstrap(completion: completion) }
         _ = waitFor { completion in controller.enableSleep(completion: completion) }
         backend.setResult = .failed("simulated missing passwordless rule")
@@ -1442,7 +1486,7 @@ public enum SelfTest {
         let safety = PowerController(backend: safetyBackend,
                                      store: OwnershipStore(fileURL: safetyDirectory.appendingPathComponent("state.json")),
                                      cpuSampler: FixedCPUSampler(100),
-                                     temperatureSampler: fixedTemperature(40))
+                                     temperatureSampler: fixedTemperature(nil))
         _ = waitFor { completion in safety.bootstrap(completion: completion) }
         _ = waitFor { completion in safety.enableSleep(completion: completion) }
         var lastCutoff: CutoffDecision?
@@ -1499,13 +1543,14 @@ public enum SelfTest {
         for language in LocalizationTable.supportedLanguages {
             for key in ["settings.auto.requiresRule", "prompt.aiRunning", "prompt.exit.title", "prompt.exit.body",
                         "prompt.option.keep", "prompt.option.stopNow", "prompt.option.extend1", "prompt.option.extend2",
-                        "prompt.option.suspend", "notice.aiExited.body", "hover.autoOff", "hover.remaining",
+                        "prompt.option.suspend", "notice.aiExited.body", "prompt.idle.title", "prompt.idle.body",
+                        "auto.off.idleBody", "stop.aiIdle", "hover.autoOff", "hover.remaining",
                         "hover.unavailable", "hover.sleeping", "hover.external", "hover.cpuTemp", "hover.cpuLoad",
                         "hover.activeTime", "hover.power"] {
                 check(LocalizationTable.rawValue(key, language: language) != key,
                       "\(key) must exist in \(language)")
             }
-            for key in ["prompt.exit.countdown", "prompt.timer.countdown", "prompt.timer.body", "hover.remaining", "prompt.aiRunning"] {
+            for key in ["prompt.exit.countdown", "prompt.timer.countdown", "prompt.timer.body", "prompt.idle.body", "hover.remaining", "prompt.aiRunning"] {
                 let text = LocalizationTable.rawValue(key, language: language)
                 check(text.components(separatedBy: "%@").count == 2,
                       "\(key) must take exactly one value in \(language)")

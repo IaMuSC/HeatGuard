@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var menuNeedsRebuild = false
     private var triggerMonitor: AutoTriggerMonitor?
     private var triggerState = AutoTriggerState()
+    private var idleTracker = IdleTracker()
     private var lastTriggerMatches: [String] = []
     /// The question window currently on screen (AI detected, or timer expired), if any.
     private var activePrompt: SessionPromptWindow?
@@ -641,18 +642,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // Automation and the exit question both need the rule state, so check it once when watching starts.
         refreshRuleStatusIfNeeded()
         if triggerMonitor == nil {
-            triggerMonitor = AutoTriggerMonitor { [weak self] active, matches in
-                self?.handleTrigger(active: active, matches: matches)
+            triggerMonitor = AutoTriggerMonitor { [weak self] active, matches, cpuPercent in
+                self?.handleTrigger(active: active, matches: matches, cpuPercent: cpuPercent)
             }
         }
         triggerMonitor?.update(items: settings.autoTriggerItems.compactMap(TriggerItem.parse))
         triggerMonitor?.start()
     }
 
-    private func handleTrigger(active: Bool, matches: [String]) {
+    private func handleTrigger(active: Bool, matches: [String], cpuPercent: Double?) {
         let settings = Settings.current
         guard settings.autoTriggerEnabled || settings.autoTriggerTurnOff else { return }
         lastTriggerMatches = matches
+        if idleTracker.update(watching: active && controller.ownsSleepDisabled,
+                              cpuPercent: cpuPercent, now: Date()) {
+            presentIdlePromptIfAllowed()
+        }
         let action = AutoTriggerPolicy.evaluate(active: active,
                                                 sleepDisabled: controller.reading.sleepDisabled,
                                                 state: &triggerState)
@@ -722,6 +727,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         prompt.show()
     }
 
+    /// A watched tool is still open but has done nothing for a long stretch. Same conditions
+    /// and same choices as the exit question; no answer turns sleep prevention off.
+    private func presentIdlePromptIfAllowed() {
+        guard activePrompt == nil,
+              AutoTriggerPolicy.exitPromptAllowed(turnOffEnabled: Settings.current.autoTriggerTurnOff,
+                                                  ruleState: ruleStatus ?? .none,
+                                                  ownsSession: controller.ownsSleepDisabled) else { return }
+        notifyEvent(L("prompt.idle.title"), body: L("notice.aiExited.body"))
+        let minutes = Int(IdleTracker.limit / 60)
+        let prompt = SessionPromptWindow(kind: .aiIdle(minutes: minutes)) { [weak self] result in
+            DispatchQueue.main.async { self?.handlePromptResult(result, fromTimer: false, idle: true) }
+        }
+        activePrompt = prompt
+        prompt.show()
+    }
+
     /// Prompt A: the auto-off timer ran out. Sleep stays on while the question is open.
     /// This question has priority: an exit question (Prompt B) on screen is closed without
     /// an answer, and a timer question already on screen is not repeated.
@@ -744,7 +765,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// `fromTimer` tells Prompt A (timer) from Prompt B (AI exited). Prompt B has no extend choice.
     /// Unanswered, closed, or timed-out prompts turn sleep prevention off; only the password-free
     /// automatic path runs for them.
-    private func handlePromptResult(_ result: SessionPromptWindow.Result, fromTimer: Bool) {
+    private func handlePromptResult(_ result: SessionPromptWindow.Result, fromTimer: Bool, idle: Bool = false) {
+        let toolReason = idle ? "stop.aiIdle" : "stop.autoTrigger"
         activePrompt = nil
         switch result {
         case .extend(let minutes):
@@ -761,7 +783,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         case .stopNow:
             // The user picked this, so it may ask for the password like any manual change.
             stopFromPrompt(manual: true,
-                           reason: fromTimer ? "stop.manual" : "stop.autoTrigger",
+                           reason: fromTimer ? "stop.manual" : toolReason,
                            notice: (L("notice.disabled"), ""))
         case .keep:
             break
@@ -769,8 +791,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             if fromTimer {
                 turnOffAfterTimer()
             } else {
-                stopFromPrompt(manual: false, reason: "stop.autoTrigger",
-                               notice: (L("auto.off"), L("auto.off.body")))
+                stopFromPrompt(manual: false, reason: toolReason,
+                               notice: (L("auto.off"), L(idle ? "auto.off.idleBody" : "auto.off.body")))
             }
         }
         refreshMenu()

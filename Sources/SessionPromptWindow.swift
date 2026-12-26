@@ -11,7 +11,10 @@ import Cocoa
 /// - `.aiExited` (Prompt B): a watched AI tool that ran during this session has
 ///   exited. Choices: keep sleep prevention, or turn it off now. No extend option.
 ///
-/// Both kinds count down `timeoutSeconds`. Changing the popup selection never
+/// - `.aiIdle(minutes:)`: a watched tool is still running but has been idle that long.
+///   Same choices as `.aiExited`.
+///
+/// All kinds count down `timeoutSeconds`. Changing the popup selection never
 /// restarts or cancels the countdown, and confirm applies the chosen item at once.
 /// Running out of time or closing the window reports `.dismissed`; the caller
 /// then turns sleep prevention off.
@@ -19,6 +22,7 @@ final class SessionPromptWindow: NSObject {
     enum Kind: Equatable {
         case timerExpired(aiNames: String?)
         case aiExited
+        case aiIdle(minutes: Int)
     }
 
     enum Result: Equatable {
@@ -92,7 +96,7 @@ final class SessionPromptWindow: NSObject {
     private var choiceTags: [Int] {
         switch kind {
         case .timerExpired: return [Tag.extendOne, Tag.extendTwo, Tag.suspend, Tag.stop]
-        case .aiExited: return [Tag.keep, Tag.stop]
+        case .aiExited, .aiIdle: return [Tag.keep, Tag.stop]
         }
     }
 
@@ -179,6 +183,10 @@ final class SessionPromptWindow: NSObject {
             window.title = L("prompt.exit.title")
             messageLabel.stringValue = L("prompt.exit.body")
             noteLabel.stringValue = ""
+        case .aiIdle(let minutes):
+            window.title = L("prompt.idle.title")
+            messageLabel.stringValue = L("prompt.idle.body", String(minutes))
+            noteLabel.stringValue = ""
         }
         noteLabel.isHidden = noteLabel.stringValue.isEmpty
         for tag in choiceTags {
@@ -213,7 +221,7 @@ final class SessionPromptWindow: NSObject {
     private func renderCountdown() {
         switch kind {
         case .timerExpired: countdownLabel.stringValue = L("prompt.timer.countdown", String(remaining))
-        case .aiExited: countdownLabel.stringValue = L("prompt.exit.countdown", String(remaining))
+        case .aiExited, .aiIdle: countdownLabel.stringValue = L("prompt.exit.countdown", String(remaining))
         }
     }
 

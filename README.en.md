@@ -20,7 +20,7 @@ Choose **Keep awake with lid closed** from the menu bar, and choose it again to 
 
 | Item | Default |
 | --- | --- |
-| CPU | warns at 75%, turns off at 85% |
+| CPU | warns at 75%; turns off at 85% only when temperature cannot be read |
 | Temperature | warns at 65°C, turns off at 80°C (not available on Intel) |
 | System thermal state | turns off at serious / critical |
 | Battery | turns off at 20% or below on battery power |
@@ -30,7 +30,7 @@ It does not turn itself back on after a cutoff. These checks do not guarantee yo
 
 ## Automatic on and off
 
-In **Settings… → Auto-turn-on**, tick the tools to watch. HeatGuard turns on while they run. When they exit, or the timer ends, it asks for 10 seconds and turns off if you do not answer. This needs the passwordless rule.
+In **Settings… → Auto-turn-on**, tick the tools to watch. HeatGuard turns on while they run. When they exit, or the timer ends, it asks for 10 seconds and turns off if you do not answer. It also asks when a tool stays open but idle for 30 minutes. This needs the passwordless rule.
 
 ## Passwordless rule
 

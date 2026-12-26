@@ -84,7 +84,10 @@ public enum SafetyPolicy {
         let samples = max(1, settings.consecutiveSamples)
 
         if let busy = input.cpuBusy {
-            counters.redCPU = busy >= Double(settings.redCPU) ? counters.redCPU + 1 : 0
+            // Load is not heat: builds and local models run the CPU hard while staying cool enough.
+            // CPU load alone ends the session only when there is no temperature reading to go by.
+            let loadCutoff = input.temperatureC == nil && busy >= Double(settings.redCPU)
+            counters.redCPU = loadCutoff ? counters.redCPU + 1 : 0
             counters.yellowCPU = busy >= Double(settings.yellowCPU) ? counters.yellowCPU + 1 : 0
         } else {
             counters.redCPU = 0
