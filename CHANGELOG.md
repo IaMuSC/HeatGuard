@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.1] - 2026-12-26
 
 - Removed the idle check for watched AI tools; only exit and timer prompts remain.
 
