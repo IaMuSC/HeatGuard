@@ -127,3 +127,26 @@ public enum MacmonTemperature {
         return degrees.isFinite ? degrees : nil
     }
 }
+
+/// The busiest processes, for the hover card. CPU is a share of the whole machine
+/// (all cores = 100%), so it can be compared with the overall CPU load.
+public enum TopCPU {
+    public struct Entry: Equatable {
+        public let name: String
+        public let percent: Double
+    }
+
+    /// Parses `ps -axro %cpu=,comm=`, which is already sorted by CPU.
+    public static func parse(psOutput: String, cores: Int, limit: Int = 3) -> [Entry] {
+        var entries: [Entry] = []
+        for line in psOutput.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard parts.count == 2, let percent = Double(parts[0]) else { continue }
+            let name = (String(parts[1]) as NSString).lastPathComponent
+            guard name != "ps" else { continue } // the measuring command itself
+            entries.append(Entry(name: name, percent: percent / Double(max(cores, 1))))
+            if entries.count == limit { break }
+        }
+        return entries
+    }
+}

@@ -46,6 +46,7 @@ public enum SelfTest {
         testUpdateReplacement()
         testSafetyPolicy()
         testCPULoadNeedsNoTemperature()
+        testTopCPU()
         testSponsorLinkRules()
         testDisplayAwakeAndLastStop()
         testSanitizedSettingsKeepValidValues()
@@ -575,6 +576,20 @@ public enum SelfTest {
                                                                  batteryPercent: 100, onAC: true),
                                               settings: settings, counters: &counters)
         check(!oneMissed.shouldAutoOff, "one missed temperature reading must not cut off at once")
+    }
+
+    private static func testTopCPU() {
+        let ps = [
+            " 100.0 /usr/libexec/busy",
+            "  50.0 /bin/ps",
+            "  25.0 /Applications/Some App.app/Contents/MacOS/Some App",
+            "  10.0 coreaudiod",
+            "   5.0 /usr/bin/fourth",
+        ].joined(separator: "\n")
+        check(TopCPU.parse(psOutput: ps, cores: 10) == [
+            TopCPU.Entry(name: "busy", percent: 10), TopCPU.Entry(name: "Some App", percent: 2.5),
+            TopCPU.Entry(name: "coreaudiod", percent: 1),
+        ], "top CPU: three entries, share of all cores, ps left out")
     }
 
     private static func testSafetyPolicy() {
@@ -1517,7 +1532,7 @@ public enum SelfTest {
                         "prompt.option.keep", "prompt.option.stopNow", "prompt.option.extend1", "prompt.option.extend2",
                         "prompt.option.suspend", "notice.aiExited.body", "hover.autoOff", "hover.remaining",
                         "hover.unavailable", "hover.sleeping", "hover.external", "hover.cpuTemp", "hover.cpuLoad",
-                        "hover.activeTime", "hover.power"] {
+                        "hover.activeTime", "hover.power", "hover.topCPU"] {
                 check(LocalizationTable.rawValue(key, language: language) != key,
                       "\(key) must exist in \(language)")
             }

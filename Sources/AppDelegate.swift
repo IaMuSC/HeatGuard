@@ -39,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private enum HoverSource { case menuBar, desktop }
     private var hoverCard: CapybaraHoverCard?
     private var hoverSource: HoverSource?
+    /// Read only while the hover card is showing.
+    private var topCPU: [TopCPU.Entry] = []
+    private var topCPUInFlight = false
     private var statusHoverTracker: HoverTrackingView?
     private var didAskAboutStaleMarker = false
     private var sampleGate = SampleGate()
@@ -1061,6 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         if hoverCard?.isVisible == true {
             hoverCard?.update(info: makeHoverInfo())
+            refreshTopCPU()
         }
     }
 
@@ -1341,27 +1345,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func handleHover(source: HoverSource, hovering: Bool) {
         if hovering {
             guard !menuIsOpen else { return }
-            let anchor: NSRect
-            let preferBelow: Bool
-            switch source {
-            case .menuBar:
-                guard let button = statusItem?.button, let window = button.window else { return }
-                let rectInWindow = button.convert(button.bounds, to: nil)
-                anchor = window.convertToScreen(rectInWindow)
-                preferBelow = true
-            case .desktop:
-                guard let widget = capybaraWidget, widget.isVisible else { return }
-                anchor = widget.frame
-                preferBelow = false
-            }
-            hoverSource = source
-            let card = hoverCard ?? CapybaraHoverCard()
-            hoverCard = card
-            card.show(info: makeHoverInfo(), near: anchor, preferBelow: preferBelow)
+            topCPU = []
+            showHoverCard(source: source)
+            refreshTopCPU()
         } else if hoverSource == source {
             hoverSource = nil
             hoverCard?.hide()
         }
+    }
+
+    private func refreshTopCPU() {
+        guard !topCPUInFlight else { return }
+        topCPUInFlight = true
+        ProcessRunner.run("/bin/ps", ["-axro", "%cpu=,comm="]) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.topCPUInFlight = false
+                guard let result, result.status == 0,
+                      let source = self.hoverSource, self.hoverCard?.isVisible == true else { return }
+                self.topCPU = TopCPU.parse(psOutput: result.stdout,
+                                           cores: ProcessInfo.processInfo.activeProcessorCount)
+                // Shown again, not just updated, so the card is resized for the names.
+                self.showHoverCard(source: source)
+            }
+        }
+    }
+
+    private func showHoverCard(source: HoverSource) {
+        let anchor: NSRect
+        let preferBelow: Bool
+        switch source {
+        case .menuBar:
+            guard let button = statusItem?.button, let window = button.window else { return }
+            let rectInWindow = button.convert(button.bounds, to: nil)
+            anchor = window.convertToScreen(rectInWindow)
+            preferBelow = true
+        case .desktop:
+            guard let widget = capybaraWidget, widget.isVisible else { return }
+            anchor = widget.frame
+            preferBelow = false
+        }
+        hoverSource = source
+        let card = hoverCard ?? CapybaraHoverCard()
+        hoverCard = card
+        card.show(info: makeHoverInfo(), near: anchor, preferBelow: preferBelow)
     }
 
     private func makeHoverInfo() -> CapybaraHoverCard.Info {
@@ -1417,6 +1444,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             rows.append((L("hover.autoOff"), L("hover.remaining", remainingText(remaining))))
         }
         rows.append((L("hover.power"), powerText))
+        rows.append((L("hover.topCPU"), topCPU.isEmpty ? "…" : ""))
+        for entry in topCPU {
+            let name = entry.name.count > 24 ? entry.name.prefix(23) + "…" : entry.name[...]
+            rows.append(("  " + name, String(format: "%.1f%%", entry.percent)))
+        }
         return CapybaraHoverCard.Info(title: statusTitle(state: state),
                                       statusColor: color,
                                       rows: rows)
