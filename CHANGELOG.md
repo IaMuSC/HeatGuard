@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The hover card lists the three processes using the most CPU.
+- The hover card and the menu list the three programs using the most CPU. Apps and background programs can be quit from the menu after a confirmation; system processes cannot.
 
 ## [1.2.1] - 2026-12-26
 

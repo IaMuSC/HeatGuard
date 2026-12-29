@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Read only while the hover card is showing.
     private var topCPU: [TopCPU.Entry] = []
     private var topCPUInFlight = false
+    private var menuTopCPU: [TopCPU.Entry] = []
     private var statusHoverTracker: HoverTrackingView?
     private var didAskAboutStaleMarker = false
     private var sampleGate = SampleGate()
@@ -195,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         hoverSource = nil
         hoverCard?.hide()
         // Not tracking yet, so a full rebuild is safe here.
+        menuTopCPU = readTopCPU()
         rebuildMenu()
         menuIsOpen = true
         refreshRuleStatusIfNeeded()
@@ -1232,6 +1234,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
 
+        if !menuTopCPU.isEmpty {
+            items.append(disabledItem(L("menu.topCPU")))
+            for entry in menuTopCPU {
+                let title = "\(entry.name)  \(String(format: "%.1f%%", entry.percent))"
+                if entry.isSystem {
+                    items.append(disabledItem(title))
+                } else {
+                    let item = NSMenuItem(title: title, action: #selector(confirmCloseTopCPU(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = entry
+                    items.append(item)
+                }
+            }
+            items.append(.separator())
+        }
+
         let displayItem = NSMenuItem(title: L("capybara.display"), action: nil, keyEquivalent: "")
         let displayMenu = NSMenu()
         for mode in CapybaraDisplayMode.allCases {
@@ -1357,17 +1375,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func refreshTopCPU() {
         guard !topCPUInFlight else { return }
         topCPUInFlight = true
-        ProcessRunner.run("/bin/ps", ["-axro", "%cpu=,comm="]) { [weak self] result in
+        ProcessRunner.run("/bin/ps", TopCPU.psArguments) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.topCPUInFlight = false
                 guard let result, result.status == 0,
                       let source = self.hoverSource, self.hoverCard?.isVisible == true else { return }
-                self.topCPU = TopCPU.parse(psOutput: result.stdout,
-                                           cores: ProcessInfo.processInfo.activeProcessorCount)
+                self.topCPU = self.parseTopCPU(result.stdout)
                 // Shown again, not just updated, so the card is resized for the names.
                 self.showHoverCard(source: source)
             }
+        }
+    }
+
+    private func parseTopCPU(_ output: String) -> [TopCPU.Entry] {
+        TopCPU.parse(psOutput: output, cores: ProcessInfo.processInfo.activeProcessorCount,
+                     userID: getuid(), ownPID: getpid())
+    }
+
+    /// Read once as the menu opens, so the rows cannot change under the pointer.
+    private func readTopCPU() -> [TopCPU.Entry] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = TopCPU.psArguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return parseTopCPU(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Every close asks first. Cancel is the default button.
+    @objc private func confirmCloseTopCPU(_ sender: NSMenuItem) {
+        guard let entry = sender.representedObject as? TopCPU.Entry else { return }
+        let running = TopCPU.stillRunning(entry).compactMap { NSRunningApplication(processIdentifier: $0) }
+        let app = running.first { $0.activationPolicy == .regular } ?? running.first
+        let isWindowedApp = app?.activationPolicy == .regular
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("topcpu.confirm.title", entry.name)
+        var body = L("topcpu.confirm.body", String(format: "%.1f%%", entry.percent))
+        if !isWindowedApp { body = L("topcpu.confirm.background") + "\n\n" + body }
+        alert.informativeText = body
+        alert.addButton(withTitle: L("button.cancel"))
+        alert.addButton(withTitle: L(isWindowedApp ? "topcpu.open" : "topcpu.openMonitor"))
+        alert.addButton(withTitle: L("topcpu.quit"))
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertSecondButtonReturn:
+            if isWindowedApp {
+                app?.activate(options: [.activateAllWindows])
+            } else {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+            }
+        case .alertThirdButtonReturn:
+            // An app is asked to quit, so it can still offer to save. It may have exited meanwhile.
+            if let app {
+                if !app.isTerminated { app.terminate() }
+            } else {
+                TopCPU.terminate(entry)
+            }
+        default:
+            break
         }
     }
 

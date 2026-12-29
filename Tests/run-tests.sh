@@ -17,6 +17,7 @@ swiftc -O -swift-version 5 \
   Sources/ScriptEscaping.swift \
   Sources/SudoersInstaller.swift \
   Sources/Sampler.swift \
+  Sources/TopCPU.swift \
   Sources/SafetyPolicy.swift \
   Sources/PowerController.swift \
   Sources/SponsorLink.swift \

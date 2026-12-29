@@ -579,17 +579,30 @@ public enum SelfTest {
     }
 
     private static func testTopCPU() {
+        let paths: [Int32: String] = [
+            10: "/Applications/Web.app/Contents/MacOS/Web",
+            11: "/Applications/Web.app/Contents/Frameworks/Web Helper.app/Contents/MacOS/Web Helper",
+            12: "/usr/sbin/coreaudiod",
+            13: "/usr/local/bin/tool",
+            14: "/System/Applications/Music.app/Contents/MacOS/Music",
+        ]
         let ps = [
-            " 100.0 /usr/libexec/busy",
-            "  50.0 /bin/ps",
-            "  25.0 /Applications/Some App.app/Contents/MacOS/Some App",
-            "  10.0 coreaudiod",
-            "   5.0 /usr/bin/fourth",
+            "   10   501  20.0 Web",
+            "   11   501  60.0 Web Helper",
+            "   12   202  50.0 /usr/sbin/coreaudiod",
+            "   13   501  30.0 tool",
+            "   14   501   1.0 Music",
+            "   15   501  99.0 /bin/ps",
+            "   99   501  99.0 HeatGuard",
         ].joined(separator: "\n")
-        check(TopCPU.parse(psOutput: ps, cores: 10) == [
-            TopCPU.Entry(name: "busy", percent: 10), TopCPU.Entry(name: "Some App", percent: 2.5),
-            TopCPU.Entry(name: "coreaudiod", percent: 1),
-        ], "top CPU: three entries, share of all cores, ps left out")
+        let found = TopCPU.parse(psOutput: ps, cores: 10, userID: 501, ownPID: 99, path: { paths[$0] })
+        check(found.map(\.name) == ["Web", "coreaudiod", "tool"],
+              "top CPU: helpers add to their app, ps and itself left out, got \(found.map(\.name))")
+        check(found.map(\.percent) == [8, 5, 3], "top CPU is a share of all cores")
+        check(found.map(\.isSystem) == [false, true, false], "only system processes are protected")
+        check(found.first.map { Set($0.processes.keys) } == [10, 11], "an app keeps all its processes")
+        check(!TopCPU.isSystemPath(paths[14]!), "a bundled app can be quit")
+        check(TopCPU.isSystemPath("unknown"), "an unreadable path is left alone")
     }
 
     private static func testSafetyPolicy() {
@@ -1532,7 +1545,8 @@ public enum SelfTest {
                         "prompt.option.keep", "prompt.option.stopNow", "prompt.option.extend1", "prompt.option.extend2",
                         "prompt.option.suspend", "notice.aiExited.body", "hover.autoOff", "hover.remaining",
                         "hover.unavailable", "hover.sleeping", "hover.external", "hover.cpuTemp", "hover.cpuLoad",
-                        "hover.activeTime", "hover.power", "hover.topCPU"] {
+                        "hover.activeTime", "hover.power", "hover.topCPU",
+                        "menu.topCPU", "topcpu.confirm.title", "topcpu.confirm.body", "topcpu.confirm.background", "topcpu.quit", "topcpu.open", "topcpu.openMonitor"] {
                 check(LocalizationTable.rawValue(key, language: language) != key,
                       "\(key) must exist in \(language)")
             }
