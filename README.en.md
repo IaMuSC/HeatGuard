@@ -32,6 +32,10 @@ It does not turn itself back on after a cutoff. These checks do not guarantee yo
 
 In **Settings… → Auto-turn-on**, tick the tools to watch. HeatGuard turns on while they run. When they exit, or the timer ends, it asks for 10 seconds and turns off if you do not answer. This needs the passwordless rule.
 
+## Top CPU programs
+
+The menu lists the three programs using the most CPU (share of the whole Mac). Apps and background programs can be quit after a confirmation; system processes cannot. Unsaved work may be lost.
+
 ## Passwordless rule
 
 Click **Install…** in Settings and enter your administrator password once. The rule is saved to `/etc/sudoers.d/heat-guard-off` and allows only these two commands:

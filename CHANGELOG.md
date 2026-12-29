@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.0] - 2026-12-29
 
 - The hover card and the menu list the three programs using the most CPU. Apps and background programs can be quit from the menu after a confirmation; system processes cannot.
 
